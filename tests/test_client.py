@@ -1,0 +1,67 @@
+from __future__ import annotations
+
+from unittest.mock import Mock, patch
+
+import pytest
+
+from eodhd_client.client import EodhdApiError, EodhdClient
+
+
+def _mock_response(status_code: int, json_data: object = None, text: str = "") -> Mock:
+    response = Mock()
+    response.status_code = status_code
+    response.json.return_value = json_data
+    response.text = text
+    return response
+
+
+@patch("eodhd_client.client.requests.get")
+def test_get_exchange_tickers_includes_type_param(mock_get: Mock) -> None:
+    mock_get.return_value = _mock_response(200, json_data=[{"Code": "AAPL"}])
+    client = EodhdClient(api_token="tok")
+
+    result = client.get_exchange_tickers("NASDAQ")
+
+    assert result == [{"Code": "AAPL"}]
+    _, kwargs = mock_get.call_args
+    assert kwargs["params"]["type"] == "common_stock"
+    assert mock_get.call_args[0][0].endswith("exchange-symbol-list/NASDAQ")
+
+
+@patch("eodhd_client.client.requests.get")
+def test_get_exchange_tickers_omits_type_param_when_none(mock_get: Mock) -> None:
+    mock_get.return_value = _mock_response(200, json_data=[])
+    client = EodhdClient(api_token="tok")
+
+    client.get_exchange_tickers("NYSE", type_=None)
+
+    _, kwargs = mock_get.call_args
+    assert "type" not in kwargs["params"]
+
+
+@patch("eodhd_client.client.requests.get")
+def test_get_eod_prices_parses_response(mock_get: Mock) -> None:
+    mock_get.return_value = _mock_response(200, json_data=[{"date": "2026-07-01", "close": 1.5}])
+    client = EodhdClient(api_token="tok")
+
+    result = client.get_eod_prices("AAPL")
+
+    assert result == [{"date": "2026-07-01", "close": 1.5}]
+
+
+@patch("eodhd_client.client.requests.get")
+def test_401_raises_clear_error(mock_get: Mock) -> None:
+    mock_get.return_value = _mock_response(401, text="Unauthorized")
+    client = EodhdClient(api_token="bad-token")
+
+    with pytest.raises(EodhdApiError, match="401"):
+        client.get_eod_prices("AAPL")
+
+
+@patch("eodhd_client.client.requests.get")
+def test_non_200_raises_clear_error(mock_get: Mock) -> None:
+    mock_get.return_value = _mock_response(500, text="server error")
+    client = EodhdClient(api_token="tok")
+
+    with pytest.raises(EodhdApiError, match="500"):
+        client.get_eod_prices("AAPL")
