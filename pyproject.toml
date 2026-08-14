@@ -8,6 +8,7 @@ license = { text = "MIT" }
 
 [project.dependencies]
 requests = ">=2.31"
+urllib3 = ">=2.0"
 pandas = ">=2.0"
 
 [build-system]

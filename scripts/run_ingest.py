@@ -1,15 +1,15 @@
-"""CLI: run one EOD price ingest pass for currently-selected symbols.
+"""CLI: run one EOD price ingest pass for active symbols.
 
-Only processes symbols flagged `selected = 1` in MarketLab.us_tickers (see
-sync_tickers.py). Runnable manually, or later via Windows Task Scheduler
-for a daily run once the workflow is trusted.
+By default it processes all non-delisted rows in MarketLab.us_tickers.
+Pass `--symbols` for an ad-hoc subset.
 """
 
 from __future__ import annotations
 
+import argparse
 from pathlib import Path
 
-from util.db.connection import get_engine
+from util.db import get_engine
 
 from eodhd_client.client import EodhdClient
 from eodhd_client.config import load_config
@@ -21,13 +21,30 @@ CHECKPOINT_PATH = STATE_DIR / "ingest_checkpoint.json"
 RATE_LIMIT_PATH = STATE_DIR / "rate_limit.json"
 
 
+def _parse_symbols(value: str | None) -> list[str] | None:
+    if value is None:
+        return None
+    symbols = [symbol.strip() for symbol in value.split(",") if symbol.strip()]
+    return symbols or None
+
+
 def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--symbols", type=str, default=None)
+    args = parser.parse_args()
+
     config = load_config()
     client = EodhdClient(api_token=config["api_token"])
     engine = get_engine()
     rate_limiter = RateLimiter(RATE_LIMIT_PATH, daily_budget=20)
 
-    summary = run_ingest(engine, client, CHECKPOINT_PATH, rate_limiter)
+    summary = run_ingest(
+        engine,
+        client,
+        CHECKPOINT_PATH,
+        rate_limiter,
+        symbols=_parse_symbols(args.symbols),
+    )
     print(f"Ingest run summary: {summary}")
 
 

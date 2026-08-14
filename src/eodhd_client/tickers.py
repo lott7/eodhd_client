@@ -13,10 +13,12 @@ from .client import EodhdClient
 _EXCHANGES = ("NYSE", "NASDAQ")
 
 
-def _fetch_tickers_df(client: EodhdClient) -> pd.DataFrame:
+def _fetch_tickers_df(client: EodhdClient, delisted: bool) -> pd.DataFrame:
     rows: list[dict[str, Any]] = []
     for exchange_code in _EXCHANGES:
-        for row in client.get_exchange_tickers(exchange_code, type_="common_stock"):
+        for row in client.get_exchange_tickers(
+            exchange_code, type_="common_stock", delisted=delisted
+        ):
             rows.append(
                 {
                     "symbol": row["Code"],
@@ -26,27 +28,26 @@ def _fetch_tickers_df(client: EodhdClient) -> pd.DataFrame:
                     "currency": row.get("Currency") or "",
                     "type": row.get("Type") or "",
                     "isin": row.get("Isin") or None,
+                    "delisted": True if delisted else None,
                 }
             )
     return pd.DataFrame(rows)
 
 
 def sync_tickers(engine: Engine, client: EodhdClient, schema: str | None = None) -> pd.DataFrame:
-    """Pull NYSE + NASDAQ common-stock tickers and upsert into us_tickers.
+    """Pull NYSE + NASDAQ common-stock tickers, including delisted rows.
 
-    Preserves each existing row's `selected` (manual curation) flag across
-    re-syncs instead of overwriting it back to the default False — this
-    is what lets the user re-run ticker-list sync without losing which
-    symbols they've already flagged for ingest.
+    The active + delisted calls cost four EODHD API requests total across
+    NYSE and NASDAQ. Delisted rows keep `delisted=True`; active rows keep
+    `delisted=None`.
     """
     table = UsTickersTable(engine, schema=schema, create_if_missing=True)
-    df = _fetch_tickers_df(client)
-    df["selected"] = False
+    active_df = _fetch_tickers_df(client, delisted=False)
+    delisted_df = _fetch_tickers_df(client, delisted=True)
+    df = pd.concat([delisted_df, active_df], ignore_index=True)
 
-    existing_selected = {(row["symbol"], row["exchange"]): row["selected"] for row in table.read()}
-    if existing_selected:
-        keys = list(zip(df["symbol"], df["exchange"], strict=True))
-        df["selected"] = [existing_selected.get(key, False) for key in keys]
+    if not df.empty:
+        df = df.drop_duplicates(subset=["symbol", "exchange"], keep="last")
 
     table.upsert(df)
     return df

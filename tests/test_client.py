@@ -15,7 +15,7 @@ def _mock_response(status_code: int, json_data: object = None, text: str = "") -
     return response
 
 
-@patch("eodhd_client.client.requests.get")
+@patch("eodhd_client.client.requests.Session.get")
 def test_get_exchange_tickers_includes_type_param(mock_get: Mock) -> None:
     mock_get.return_value = _mock_response(200, json_data=[{"Code": "AAPL"}])
     client = EodhdClient(api_token="tok")
@@ -28,7 +28,7 @@ def test_get_exchange_tickers_includes_type_param(mock_get: Mock) -> None:
     assert mock_get.call_args[0][0].endswith("exchange-symbol-list/NASDAQ")
 
 
-@patch("eodhd_client.client.requests.get")
+@patch("eodhd_client.client.requests.Session.get")
 def test_get_exchange_tickers_omits_type_param_when_none(mock_get: Mock) -> None:
     mock_get.return_value = _mock_response(200, json_data=[])
     client = EodhdClient(api_token="tok")
@@ -39,7 +39,7 @@ def test_get_exchange_tickers_omits_type_param_when_none(mock_get: Mock) -> None
     assert "type" not in kwargs["params"]
 
 
-@patch("eodhd_client.client.requests.get")
+@patch("eodhd_client.client.requests.Session.get")
 def test_get_eod_prices_parses_response(mock_get: Mock) -> None:
     mock_get.return_value = _mock_response(200, json_data=[{"date": "2026-07-01", "close": 1.5}])
     client = EodhdClient(api_token="tok")
@@ -49,7 +49,7 @@ def test_get_eod_prices_parses_response(mock_get: Mock) -> None:
     assert result == [{"date": "2026-07-01", "close": 1.5}]
 
 
-@patch("eodhd_client.client.requests.get")
+@patch("eodhd_client.client.requests.Session.get")
 def test_401_raises_clear_error(mock_get: Mock) -> None:
     mock_get.return_value = _mock_response(401, text="Unauthorized")
     client = EodhdClient(api_token="bad-token")
@@ -58,7 +58,7 @@ def test_401_raises_clear_error(mock_get: Mock) -> None:
         client.get_eod_prices("AAPL")
 
 
-@patch("eodhd_client.client.requests.get")
+@patch("eodhd_client.client.requests.Session.get")
 def test_non_200_raises_clear_error(mock_get: Mock) -> None:
     mock_get.return_value = _mock_response(500, text="server error")
     client = EodhdClient(api_token="tok")

@@ -1,14 +1,25 @@
 from __future__ import annotations
 
+import datetime as dt
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+
+import pandas as pd
 
 from eodhd_client.client import EodhdApiError
 from eodhd_client.ingest import IngestCheckpoint, reset_ingest_state, run_ingest
 
 
-def _selected_rows(symbols: list[str]) -> list[dict[str, object]]:
-    return [{"symbol": symbol, "selected": True} for symbol in symbols]
+def _selected_rows(symbols: list[str]) -> pd.DataFrame:
+    return pd.DataFrame(
+        [{"symbol": symbol, "exchange": "NYSE", "delisted": None} for symbol in symbols]
+    )
+
+
+def _selected_rows_with_false_delisted(symbols: list[str]) -> pd.DataFrame:
+    return pd.DataFrame(
+        [{"symbol": symbol, "exchange": "NYSE", "delisted": False} for symbol in symbols]
+    )
 
 
 def _eod_rows() -> list[dict[str, object]]:
@@ -27,11 +38,16 @@ def _eod_rows() -> list[dict[str, object]]:
 
 @patch("eodhd_client.ingest.UsEquitiesTable")
 @patch("eodhd_client.ingest.UsTickersTable")
+@patch("eodhd_client.ingest.UsEquitiesIngestStatusTable")
 def test_run_ingest_processes_pending_symbols_within_budget(
-    mock_tickers_cls: MagicMock, mock_equities_cls: MagicMock, tmp_path: Path
+    mock_status_cls: MagicMock,
+    mock_tickers_cls: MagicMock,
+    mock_equities_cls: MagicMock,
+    tmp_path: Path,
 ) -> None:
     mock_tickers_cls.return_value.read.return_value = _selected_rows(["AAPL", "IBM", "MSFT"])
     mock_equities_cls.return_value = MagicMock()
+    mock_status_cls.return_value.read.return_value = pd.DataFrame()
 
     client = MagicMock()
     client.get_eod_prices.return_value = _eod_rows()
@@ -48,16 +64,23 @@ def test_run_ingest_processes_pending_symbols_within_budget(
     )
 
     assert summary == {"attempted": 2, "succeeded": 2, "failed": 0}
-    assert mock_equities_cls.return_value.upsert.call_count == 2
+    assert mock_equities_cls.return_value.upsert.call_count == 1
+    assert len(mock_equities_cls.return_value.upsert.call_args.args[0]) == 2
+    assert mock_status_cls.return_value.upsert.call_count == 1
 
 
 @patch("eodhd_client.ingest.UsEquitiesTable")
 @patch("eodhd_client.ingest.UsTickersTable")
+@patch("eodhd_client.ingest.UsEquitiesIngestStatusTable")
 def test_run_ingest_marks_errors_and_continues(
-    mock_tickers_cls: MagicMock, mock_equities_cls: MagicMock, tmp_path: Path
+    mock_status_cls: MagicMock,
+    mock_tickers_cls: MagicMock,
+    mock_equities_cls: MagicMock,
+    tmp_path: Path,
 ) -> None:
     mock_tickers_cls.return_value.read.return_value = _selected_rows(["AAPL"])
     mock_equities_cls.return_value = MagicMock()
+    mock_status_cls.return_value.read.return_value = pd.DataFrame()
 
     client = MagicMock()
     client.get_eod_prices.side_effect = EodhdApiError("boom")
@@ -80,8 +103,12 @@ def test_run_ingest_marks_errors_and_continues(
 
 @patch("eodhd_client.ingest.UsEquitiesTable")
 @patch("eodhd_client.ingest.UsTickersTable")
-def test_checkpoint_drops_deselected_symbols(
-    mock_tickers_cls: MagicMock, mock_equities_cls: MagicMock, tmp_path: Path
+@patch("eodhd_client.ingest.UsEquitiesIngestStatusTable")
+def test_checkpoint_drops_unlisted_symbols(
+    mock_status_cls: MagicMock,
+    mock_tickers_cls: MagicMock,
+    mock_equities_cls: MagicMock,
+    tmp_path: Path,
 ) -> None:
     checkpoint_path = tmp_path / "checkpoint.json"
     IngestCheckpoint(checkpoint_path).save(
@@ -92,6 +119,7 @@ def test_checkpoint_drops_deselected_symbols(
     )
     mock_tickers_cls.return_value.read.return_value = _selected_rows(["AAPL"])
     mock_equities_cls.return_value = MagicMock()
+    mock_status_cls.return_value.read.return_value = pd.DataFrame()
 
     client = MagicMock()
     rate_limiter = MagicMock()
@@ -107,6 +135,108 @@ def test_checkpoint_drops_deselected_symbols(
     state = IngestCheckpoint(checkpoint_path).load()
     assert "OLD" not in state
     assert "AAPL" in state
+
+
+@patch("eodhd_client.ingest.UsEquitiesTable")
+@patch("eodhd_client.ingest.UsTickersTable")
+@patch("eodhd_client.ingest.UsEquitiesIngestStatusTable")
+def test_run_ingest_treats_false_delisted_as_active(
+    mock_status_cls: MagicMock,
+    mock_tickers_cls: MagicMock,
+    mock_equities_cls: MagicMock,
+    tmp_path: Path,
+) -> None:
+    mock_tickers_cls.return_value.read.return_value = _selected_rows_with_false_delisted(["AAPL"])
+    mock_equities_cls.return_value = MagicMock()
+    mock_status_cls.return_value.read.return_value = pd.DataFrame()
+
+    client = MagicMock()
+    client.get_eod_prices.return_value = _eod_rows()
+
+    rate_limiter = MagicMock()
+    rate_limiter.remaining_calls.return_value = 1
+
+    summary = run_ingest(
+        engine=MagicMock(),
+        client=client,
+        checkpoint_path=tmp_path / "checkpoint.json",
+        rate_limiter=rate_limiter,
+    )
+
+    assert summary == {"attempted": 1, "succeeded": 1, "failed": 0}
+
+
+@patch("eodhd_client.ingest.UsEquitiesTable")
+@patch("eodhd_client.ingest.UsTickersTable")
+@patch("eodhd_client.ingest.UsEquitiesIngestStatusTable")
+def test_run_ingest_filters_requested_symbols_and_updates_status_range(
+    mock_status_cls: MagicMock,
+    mock_tickers_cls: MagicMock,
+    mock_equities_cls: MagicMock,
+    tmp_path: Path,
+) -> None:
+    checkpoint_path = tmp_path / "checkpoint.json"
+    mock_tickers_cls.return_value.read.return_value = pd.DataFrame(
+        [
+            {"symbol": "AAPL", "exchange": "NYSE", "delisted": None},
+            {"symbol": "MSFT", "exchange": "NASDAQ", "delisted": None},
+        ]
+    )
+    mock_equities_cls.return_value = MagicMock()
+    status_table = MagicMock()
+    status_table.read.return_value = pd.DataFrame(
+        [
+            {
+                "symbol": "AAPL",
+                "exchange": "NYSE",
+                "start_date": dt.date(2026, 7, 2),
+                "end_date": dt.date(2026, 7, 10),
+            }
+        ]
+    )
+    mock_status_cls.return_value = status_table
+
+    client = MagicMock()
+    client.get_eod_prices.return_value = [
+        {
+            "date": "2026-07-01",
+            "open": 1.0,
+            "high": 2.0,
+            "low": 0.5,
+            "close": 1.5,
+            "adjusted_close": 1.5,
+            "volume": 100,
+        },
+        {
+            "date": "2026-07-15",
+            "open": 1.0,
+            "high": 2.0,
+            "low": 0.5,
+            "close": 1.5,
+            "adjusted_close": 1.5,
+            "volume": 100,
+        },
+    ]
+    rate_limiter = MagicMock()
+    rate_limiter.remaining_calls.return_value = 5
+
+    summary = run_ingest(
+        engine=MagicMock(),
+        client=client,
+        checkpoint_path=checkpoint_path,
+        rate_limiter=rate_limiter,
+        symbols=["AAPL"],
+    )
+
+    assert summary == {"attempted": 1, "succeeded": 1, "failed": 0}
+    assert mock_equities_cls.return_value.upsert.call_count == 1
+    assert status_table.upsert.call_count == 1
+    status_df = status_table.upsert.call_args.args[0]
+    row = status_df.iloc[0]
+    assert row["symbol"] == "AAPL"
+    assert row["exchange"] == "NYSE"
+    assert row["start_date"] == dt.date(2026, 7, 1)
+    assert row["end_date"] == dt.date(2026, 7, 15)
 
 
 def test_reset_ingest_state_requeues_all_symbols(tmp_path: Path) -> None:

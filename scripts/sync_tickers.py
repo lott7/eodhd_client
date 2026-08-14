@@ -1,14 +1,13 @@
 """Manual/infrequent CLI: sync the NYSE/NASDAQ ticker universe.
 
-Costs 2 of the free tier's 20 daily EODHD API calls (one per exchange) —
-run this manually/occasionally, not automatically alongside run_ingest.py's
-daily run. After running, review MarketLab.us_tickers and flip
-`selected = 1` for the symbols you want tracked (see README.md).
+Costs 4 of the free tier's 20 daily EODHD API calls (active + delisted for
+each exchange). Run this manually/occasionally, not automatically alongside
+run_ingest.py's daily run.
 """
 
 from __future__ import annotations
 
-from util.db.connection import get_engine
+from util.db import get_engine
 
 from eodhd_client.client import EodhdClient
 from eodhd_client.config import load_config
