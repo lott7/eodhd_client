@@ -7,10 +7,12 @@ from sqlalchemy.engine import Engine
 from util.db import UsTickersTable
 
 from .client import EodhdClient
+from .config import get_logger
 
 # Fetched as two separate exchange-code calls (not the unified 'US' code)
 # so ticker metadata is scoped exactly to NYSE + NASDAQ.
 _EXCHANGES = ("NYSE", "NASDAQ")
+logger = get_logger()
 
 
 def _fetch_tickers_df(client: EodhdClient, delisted: bool) -> pd.DataFrame:
@@ -47,6 +49,18 @@ def sync_tickers(engine: Engine, client: EodhdClient, schema: str | None = None)
     df = pd.concat([delisted_df, active_df], ignore_index=True)
 
     if not df.empty:
+        duplicate_mask = df.duplicated(subset=["symbol", "exchange"], keep=False)
+        if duplicate_mask.any():
+            duplicate_keys = (
+                df.loc[duplicate_mask, ["symbol", "exchange"]]
+                .drop_duplicates()
+                .to_dict(orient="records")
+            )
+            logger.warning(
+                "Dropping %d duplicate ticker row(s) for symbol/exchange pairs: %s",
+                int(duplicate_mask.sum()),
+                duplicate_keys,
+            )
         df = df.drop_duplicates(subset=["symbol", "exchange"], keep="last")
 
     table.upsert(df)

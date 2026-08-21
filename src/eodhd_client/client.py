@@ -66,6 +66,8 @@ class EodhdClient:
         params: dict[str, Any] = {}
         if type_ is not None:
             params["type"] = type_
+        if delisted:
+            params["delisted"] = "1"
         return list(self._get(f"exchange-symbol-list/{exchange_code}", params=params))
 
     def get_eod_prices(

@@ -12,13 +12,14 @@ from pathlib import Path
 from util.db import get_engine
 
 from eodhd_client.client import EodhdClient
-from eodhd_client.config import load_config
+from eodhd_client.config import get_logger, load_config
 from eodhd_client.ingest import run_ingest
 from eodhd_client.rate_limiter import RateLimiter
 
-STATE_DIR = Path(__file__).resolve().parent.parent / "data" / "state"
+STATE_DIR = Path(__file__).resolve().parent.parent / "_data" / "state"
 CHECKPOINT_PATH = STATE_DIR / "ingest_checkpoint.json"
 RATE_LIMIT_PATH = STATE_DIR / "rate_limit.json"
+logger = get_logger()
 
 
 def _parse_symbols(value: str | None) -> list[str] | None:
@@ -36,16 +37,16 @@ def main() -> None:
     config = load_config()
     client = EodhdClient(api_token=config["api_token"])
     engine = get_engine()
-    rate_limiter = RateLimiter(RATE_LIMIT_PATH, daily_budget=20)
+    rate_limiter = RateLimiter(RATE_LIMIT_PATH, daily_budget=23)
 
     summary = run_ingest(
         engine,
         client,
         CHECKPOINT_PATH,
         rate_limiter,
-        symbols=_parse_symbols(args.symbols),
+        symbols=None,  # _parse_symbols(args.symbols),
     )
-    print(f"Ingest run summary: {summary}")
+    logger.info("Ingest run summary: %s", summary)
 
 
 if __name__ == "__main__":

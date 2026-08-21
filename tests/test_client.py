@@ -25,7 +25,19 @@ def test_get_exchange_tickers_includes_type_param(mock_get: Mock) -> None:
     assert result == [{"Code": "AAPL"}]
     _, kwargs = mock_get.call_args
     assert kwargs["params"]["type"] == "common_stock"
+    assert "delisted" not in kwargs["params"]
     assert mock_get.call_args[0][0].endswith("exchange-symbol-list/NASDAQ")
+
+
+@patch("eodhd_client.client.requests.Session.get")
+def test_get_exchange_tickers_includes_delisted_flag_when_requested(mock_get: Mock) -> None:
+    mock_get.return_value = _mock_response(200, json_data=[])
+    client = EodhdClient(api_token="tok")
+
+    client.get_exchange_tickers("NYSE", delisted=True)
+
+    _, kwargs = mock_get.call_args
+    assert kwargs["params"]["delisted"] == "1"
 
 
 @patch("eodhd_client.client.requests.Session.get")

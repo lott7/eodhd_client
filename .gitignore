@@ -14,7 +14,7 @@ venv/
 .env.*
 
 # Local operational/progress state (rate-limit + ingest checkpoint), not clean research data
-data/
+_data/
 
 # Packaging / build artifacts
 build/

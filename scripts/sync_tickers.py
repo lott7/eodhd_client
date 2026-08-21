@@ -10,8 +10,10 @@ from __future__ import annotations
 from util.db import get_engine
 
 from eodhd_client.client import EodhdClient
-from eodhd_client.config import load_config
+from eodhd_client.config import get_logger, load_config
 from eodhd_client.tickers import sync_tickers
+
+logger = get_logger()
 
 
 def main() -> None:
@@ -20,7 +22,10 @@ def main() -> None:
     engine = get_engine()
 
     df = sync_tickers(engine, client)
-    print(f"Synced {len(df)} NYSE/NASDAQ common-stock tickers into MarketLab.us_tickers")
+    logger.info(
+        "Synced %d NYSE/NASDAQ common-stock tickers into MarketLab.us_tickers",
+        len(df),
+    )
 
 
 if __name__ == "__main__":
