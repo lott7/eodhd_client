@@ -62,6 +62,16 @@ def test_get_eod_prices_parses_response(mock_get: Mock) -> None:
 
 
 @patch("eodhd_client.client.requests.Session.get")
+def test_get_eod_prices_formats_us_exchange_symbols(mock_get: Mock) -> None:
+    mock_get.return_value = _mock_response(200, json_data=[])
+    client = EodhdClient(api_token="tok")
+
+    client.get_eod_prices("aam", exchange="NYSE")
+
+    assert mock_get.call_args[0][0].endswith("eod/AAM.US")
+
+
+@patch("eodhd_client.client.requests.Session.get")
 def test_401_raises_clear_error(mock_get: Mock) -> None:
     mock_get.return_value = _mock_response(401, text="Unauthorized")
     client = EodhdClient(api_token="bad-token")

@@ -1,20 +1,17 @@
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 from typing import cast
 
-from util.logging_config import configure_logging
-
-REPO_ROOT = Path(__file__).parents[3].resolve()
+from util.logging_config import EXTERNAL_LOG_ROOT, configure_logging
 
 
 def get_logger(level: str = "INFO") -> logging.Logger:
-    """Configure and return the eodhd_client logger.
+    r"""Configure and return the eodhd_client logger.
 
-    Logs to <repo_root>/logs/eodhd_client.log (rotating) plus the console.
+    Logs to <external_log_root>\eodhd_client\eodhd_client.log (rotating) plus the console.
     """
     return cast(
         logging.Logger,
-        configure_logging("eodhd_client", log_dir=REPO_ROOT / "logs", level=level),
+        configure_logging("eodhd_client", log_dir=EXTERNAL_LOG_ROOT, level=level),
     )

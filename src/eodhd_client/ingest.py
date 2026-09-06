@@ -148,6 +148,7 @@ def _pull_symbol(
     try:
         rows = client.get_eod_prices(
             symbol,
+            exchange=exchange,
             from_=start.isoformat() if start is not None else None,
             to=end.isoformat() if end is not None else None,
         )
@@ -198,16 +199,37 @@ def _pull_symbol(
     )
 
 
+def pull_symbol(
+    client: EodhdClient,
+    symbol: str,
+    exchange: str,
+    existing_status: dict[str, Any] | None = None,
+    start: dt.date | None = None,
+    end: dt.date | None = None,
+    ticker_delisted: bool = False,
+) -> PullOutcome:
+    """Pull one symbol without running a full ingest pass."""
+    return _pull_symbol(
+        client=client,
+        symbol=symbol,
+        exchange=exchange,
+        existing_status=existing_status,
+        start=start,
+        end=end,
+        ticker_delisted=ticker_delisted,
+    )
+
+
 def _eod_rows_to_df(symbol: str, exchange: str, rows: list[dict[str, Any]]) -> pd.DataFrame:
-    df = pd.DataFrame(rows).rename(columns={"date": "trade_date"})
+    df = pd.DataFrame(rows)
     df["symbol"] = symbol
     df["exchange"] = exchange
-    df["trade_date"] = pd.to_datetime(df["trade_date"]).dt.date
+    df["date"] = pd.to_datetime(df["date"]).dt.date
     return df[
         [
             "symbol",
             "exchange",
-            "trade_date",
+            "date",
             "open",
             "high",
             "low",
@@ -223,21 +245,20 @@ def _needs_refetch(
     start: dt.date | None,
     end: dt.date | None,
 ) -> bool:
-    """Whether a symbol's already-ingested range fails to cover [start, end].
+    """Whether a symbol should be pulled again for the requested range.
 
+    Re-pulls are driven only by the requested upper bound. Once a symbol
+    has been ingested through a given `end_date`, asking again with an
+    earlier `start` does not requeue it just to backfill older history.
     A symbol with no requested range never needs refetching just because
     it's DONE; one is only owed a refetch when a caller asks for dates
-    outside what us_equities_ingest_status already records as covered.
+    later than what us_equities_ingest_status already records as covered.
     """
     if existing_status is None:
-        return True
-    if start is not None and end is not None and existing_status["start_date"] > start:
         return True
     if end is not None and existing_status["end_date"] < end:
         return True
     if start is not None and end is None and existing_status["end_date"] < start:
-        return True
-    if start is None and end is not None and existing_status["start_date"] > end:
         return True
     return False
 
@@ -260,7 +281,8 @@ def run_ingest(
     us_equities_ingest_status, in which case it's refetched to fill the gap.
     Symbols marked delisted in `us_equities_ingest_status` are never
     refetched again; newly delisted symbols get one final pull and are
-    then marked delisted there forever.
+    then marked delisted there forever. Each symbol's DB writes commit
+    atomically, and the checkpoint is saved after each symbol.
     Bounded by the remaining daily call budget. Returns a summary of how
     many symbols were attempted/succeeded/failed this run.
     """
@@ -288,8 +310,6 @@ def run_ingest(
 
     summary = {"attempted": 0, "succeeded": 0, "failed": 0}
     budget = rate_limiter.remaining_calls()
-    status_updates: dict[tuple[str, str], dict[str, Any]] = {}
-    equities_frames: list[pd.DataFrame] = []
 
     for symbol in pending_symbols[:budget]:
         plan = plans[symbol]
@@ -307,25 +327,29 @@ def run_ingest(
         )
         if outcome.succeeded:
             rate_limiter.record_calls(1)
-            if outcome.equities_df is not None:
-                equities_frames.append(outcome.equities_df)
+            state[symbol] = {"status": DONE, "last_attempted_at": now}
+
+            if outcome.equities_df is not None or outcome.status_row is not None:
+                with engine.begin() as conn:
+                    if outcome.equities_df is not None:
+                        equities_table.upsert(outcome.equities_df, connection=conn)
+                    if outcome.status_row is not None:
+                        ingest_status_table.upsert(
+                            pd.DataFrame([outcome.status_row]),
+                            connection=conn,
+                        )
+
             if outcome.status_row is not None:
                 key = (symbol, exchange)
                 status_by_key[key] = outcome.status_row
-                status_updates[key] = outcome.status_row
-            state[symbol] = {"status": DONE, "last_attempted_at": now}
+
             summary["succeeded"] += 1
         else:
             state[symbol] = {"status": ERROR, "last_attempted_at": now, "error": outcome.error}
             summary["failed"] += 1
 
-    # Single bulk upsert across all symbols pulled this pass, instead of one
-    # upsert (temp-table create/insert/MERGE/drop round trip) per symbol.
-    if equities_frames:
-        equities_table.upsert(pd.concat(equities_frames, ignore_index=True))
-    if status_updates:
-        ingest_status_table.upsert(pd.DataFrame(status_updates.values()))
-    checkpoint.save(state)
+        checkpoint.save(state)
+
     return summary
 
 

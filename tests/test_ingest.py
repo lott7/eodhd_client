@@ -5,9 +5,10 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
+import pytest
 
 from eodhd_client.client import EodhdApiError
-from eodhd_client.ingest import IngestCheckpoint, reset_ingest_state, run_ingest
+from eodhd_client.ingest import IngestCheckpoint, pull_symbol, reset_ingest_state, run_ingest
 
 
 def _selected_rows(symbols: list[str]) -> pd.DataFrame:
@@ -38,6 +39,37 @@ def _eod_rows() -> list[dict[str, object]]:
             "volume": 100,
         }
     ]
+
+
+def test_pull_symbol_supports_ad_hoc_single_symbol_usage() -> None:
+    client = MagicMock()
+    client.get_eod_prices.return_value = _eod_rows()
+
+    outcome = pull_symbol(
+        client=client,
+        symbol="AAPL",
+        exchange="NYSE",
+        start=dt.date(2026, 7, 1),
+        end=dt.date(2026, 7, 31),
+    )
+
+    assert outcome.succeeded is True
+    assert outcome.error is None
+    assert outcome.equities_df is not None
+    assert list(outcome.equities_df["symbol"]) == ["AAPL"]
+    assert outcome.status_row == {
+        "symbol": "AAPL",
+        "exchange": "NYSE",
+        "start_date": dt.date(2026, 7, 1),
+        "end_date": dt.date(2026, 7, 1),
+        "delisted": None,
+    }
+    client.get_eod_prices.assert_called_once_with(
+        "AAPL",
+        exchange="NYSE",
+        from_="2026-07-01",
+        to="2026-07-31",
+    )
 
 
 @patch("eodhd_client.ingest.UsEquitiesTable")
@@ -76,10 +108,15 @@ def test_run_ingest_processes_pending_symbols_within_budget(
     )
 
     assert summary == {"attempted": 3, "succeeded": 3, "failed": 0}
-    assert mock_equities_cls.return_value.upsert.call_count == 1
-    assert len(mock_equities_cls.return_value.upsert.call_args.args[0]) == 3
+    assert mock_equities_cls.return_value.upsert.call_count == 3
+    assert all(
+        len(call.args[0]) == 1 for call in mock_equities_cls.return_value.upsert.call_args_list
+    )
     assert client.get_eod_prices.call_args_list[1].args[0] == "IBM"
-    assert mock_status_cls.return_value.upsert.call_count == 1
+    assert mock_status_cls.return_value.upsert.call_count == 3
+    assert all(
+        len(call.args[0]) == 1 for call in mock_status_cls.return_value.upsert.call_args_list
+    )
 
 
 @patch("eodhd_client.ingest.UsEquitiesTable")
@@ -112,6 +149,43 @@ def test_run_ingest_marks_errors_and_continues(
     assert summary == {"attempted": 1, "succeeded": 0, "failed": 1}
     state = IngestCheckpoint(checkpoint_path).load()
     assert state["AAPL"]["status"] == "error"
+
+
+@patch("eodhd_client.ingest.UsEquitiesTable")
+@patch("eodhd_client.ingest.UsTickersTable")
+@patch("eodhd_client.ingest.UsEquitiesIngestStatusTable")
+def test_run_ingest_preserves_earlier_checkpoint_progress_when_a_later_symbol_db_write_fails(
+    mock_status_cls: MagicMock,
+    mock_tickers_cls: MagicMock,
+    mock_equities_cls: MagicMock,
+    tmp_path: Path,
+) -> None:
+    checkpoint_path = tmp_path / "checkpoint.json"
+    mock_tickers_cls.return_value.read.return_value = _selected_rows(["AAPL", "MSFT"])
+    mock_equities_cls.return_value = MagicMock()
+    status_table = MagicMock()
+    status_table.read.return_value = pd.DataFrame()
+    status_table.upsert.side_effect = [None, RuntimeError("db boom")]
+    mock_status_cls.return_value = status_table
+
+    client = MagicMock()
+    client.get_eod_prices.return_value = _eod_rows()
+    rate_limiter = MagicMock()
+    rate_limiter.remaining_calls.return_value = 2
+
+    with pytest.raises(RuntimeError, match="db boom"):
+        run_ingest(
+            engine=MagicMock(),
+            client=client,
+            checkpoint_path=checkpoint_path,
+            rate_limiter=rate_limiter,
+        )
+
+    state = IngestCheckpoint(checkpoint_path).load()
+    assert state["AAPL"]["status"] == "done"
+    assert state["MSFT"]["status"] == "pending"
+    assert mock_equities_cls.return_value.upsert.call_count == 2
+    assert status_table.upsert.call_count == 2
 
 
 @patch("eodhd_client.ingest.UsEquitiesTable")
@@ -182,6 +256,44 @@ def test_run_ingest_treats_false_delisted_as_active(
 @patch("eodhd_client.ingest.UsEquitiesTable")
 @patch("eodhd_client.ingest.UsTickersTable")
 @patch("eodhd_client.ingest.UsEquitiesIngestStatusTable")
+def test_run_ingest_saves_checkpoint_after_each_successful_symbol(
+    mock_status_cls: MagicMock,
+    mock_tickers_cls: MagicMock,
+    mock_equities_cls: MagicMock,
+    tmp_path: Path,
+) -> None:
+    checkpoint_path = tmp_path / "checkpoint.json"
+    mock_tickers_cls.return_value.read.return_value = _selected_rows(["AAPL", "MSFT"])
+    mock_equities_cls.return_value = MagicMock()
+    mock_status_cls.return_value.read.return_value = pd.DataFrame()
+
+    client = MagicMock()
+
+    def _get_eod_prices(
+        symbol: str, from_: str | None = None, to: str | None = None
+    ) -> list[dict[str, object]]:
+        state = IngestCheckpoint(checkpoint_path).load()
+        if symbol == "MSFT":
+            assert state["AAPL"]["status"] == "done"
+        return _eod_rows()
+
+    client.get_eod_prices.side_effect = _get_eod_prices
+    rate_limiter = MagicMock()
+    rate_limiter.remaining_calls.return_value = 2
+
+    summary = run_ingest(
+        engine=MagicMock(),
+        client=client,
+        checkpoint_path=checkpoint_path,
+        rate_limiter=rate_limiter,
+    )
+
+    assert summary == {"attempted": 2, "succeeded": 2, "failed": 0}
+
+
+@patch("eodhd_client.ingest.UsEquitiesTable")
+@patch("eodhd_client.ingest.UsTickersTable")
+@patch("eodhd_client.ingest.UsEquitiesIngestStatusTable")
 def test_run_ingest_filters_requested_symbols_and_updates_status_range(
     mock_status_cls: MagicMock,
     mock_tickers_cls: MagicMock,
@@ -243,6 +355,53 @@ def test_run_ingest_filters_requested_symbols_and_updates_status_range(
     )
 
     assert summary == {"attempted": 1, "succeeded": 1, "failed": 0}
+
+
+@patch("eodhd_client.ingest.UsEquitiesTable")
+@patch("eodhd_client.ingest.UsTickersTable")
+@patch("eodhd_client.ingest.UsEquitiesIngestStatusTable")
+def test_run_ingest_does_not_refetch_when_end_date_is_already_covered(
+    mock_status_cls: MagicMock,
+    mock_tickers_cls: MagicMock,
+    mock_equities_cls: MagicMock,
+    tmp_path: Path,
+) -> None:
+    checkpoint_path = tmp_path / "checkpoint.json"
+    IngestCheckpoint(checkpoint_path).save({"AAM": {"status": "done", "last_attempted_at": "x"}})
+    mock_tickers_cls.return_value.read.return_value = pd.DataFrame(
+        [{"symbol": "AAM", "exchange": "NYSE", "delisted": None}]
+    )
+    mock_equities_cls.return_value = MagicMock()
+    status_table = MagicMock()
+    status_table.read.return_value = _status_rows(
+        [
+            {
+                "symbol": "AAM",
+                "exchange": "NYSE",
+                "start_date": dt.date(2025, 8, 20),
+                "end_date": dt.date(2026, 8, 7),
+                "delisted": None,
+            }
+        ]
+    )
+    mock_status_cls.return_value = status_table
+
+    client = MagicMock()
+    rate_limiter = MagicMock()
+    rate_limiter.remaining_calls.return_value = 5
+
+    summary = run_ingest(
+        engine=MagicMock(),
+        client=client,
+        checkpoint_path=checkpoint_path,
+        rate_limiter=rate_limiter,
+        symbols=["AAM"],
+        start=dt.date(1999, 12, 1),
+        end=dt.date(2026, 8, 7),
+    )
+
+    assert summary == {"attempted": 0, "succeeded": 0, "failed": 0}
+    client.get_eod_prices.assert_not_called()
 
 
 @patch("eodhd_client.ingest.UsEquitiesTable")

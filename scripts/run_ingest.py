@@ -7,18 +7,15 @@ Pass `--symbols` for an ad-hoc subset.
 from __future__ import annotations
 
 import argparse
-from pathlib import Path
 
 from util.db import get_engine
 
 from eodhd_client.client import EodhdClient
 from eodhd_client.config import get_logger, load_config
 from eodhd_client.ingest import run_ingest
+from eodhd_client.paths import CHECKPOINT_PATH, RATE_LIMIT_PATH
 from eodhd_client.rate_limiter import RateLimiter
 
-STATE_DIR = Path(__file__).resolve().parent.parent / "_data" / "state"
-CHECKPOINT_PATH = STATE_DIR / "ingest_checkpoint.json"
-RATE_LIMIT_PATH = STATE_DIR / "rate_limit.json"
 logger = get_logger()
 
 
@@ -44,7 +41,7 @@ def main() -> None:
         client,
         CHECKPOINT_PATH,
         rate_limiter,
-        symbols=None,  # _parse_symbols(args.symbols),
+        symbols=_parse_symbols(args.symbols),
     )
     logger.info("Ingest run summary: %s", summary)
 
