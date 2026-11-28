@@ -1,0 +1,31 @@
+# Managed by dev_stack. Do not edit; change dev_stack.toml and run `dev-stack sync`.
+line-length = 100
+target-version = "py313"
+extend-exclude = []
+
+[lint]
+select = ["E", "W", "F", "I", "B", "UP", "N", "SIM", "C4", "RUF", "D"]
+ignore = []
+
+[lint.pydocstyle]
+convention = "google"
+
+[lint.per-file-ignores]
+"tests/**" = ["D"]
+"pyproject.toml" = ["RUF200"]
+"scripts/run_ingest.py" = ["D103"]
+"scripts/sync_tickers.py" = ["D103"]
+"src/eodhd_client/__init__.py" = ["D104"]
+"src/eodhd_client/client.py" = ["D100", "D107"]
+"src/eodhd_client/config/__init__.py" = ["D104", "F401"]
+"src/eodhd_client/config/config.py" = ["D100"]
+"src/eodhd_client/config/logging_config.py" = ["D100"]
+"src/eodhd_client/ingest.py" = ["D100", "D101", "D102", "D107", "SIM103"]
+"src/eodhd_client/paths.py" = ["D100"]
+"src/eodhd_client/rate_limiter.py" = ["D100", "D102", "D107"]
+"src/eodhd_client/tickers.py" = ["D100"]
+
+[format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "auto"

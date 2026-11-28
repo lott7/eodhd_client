@@ -1,41 +1,19 @@
+# Managed by dev_stack. Do not edit; change dev_stack.toml and run `dev-stack sync`.
 name: CI
 
 on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
-  test:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout eodhd_client
-        uses: actions/checkout@v4
-
-      - name: Checkout util (shared dependency, not published to PyPI)
-        uses: actions/checkout@v4
-        with:
-          repository: lott7/util
-          path: _util
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -e ./_util
-          pip install -e .
-          pip install ruff mypy pytest
-
-      - name: Ruff check
-        run: ruff check .
-
-      - name: Ruff format check
-        run: ruff format --check .
-
-      - name: Mypy
-        run: mypy
-
-      - name: Pytest
-        run: pytest
+  ci:
+    uses: lott7/dev_stack/.github/workflows/python-ci.yml@v1
+    with:
+      python-version: "3.13"
+      src-dir: "src"
+      src-on-path: false
+      extra-checkouts: "lott7/util"
+      install-command: "pip install -e ./_util && pip install -e ."

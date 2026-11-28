@@ -35,3 +35,8 @@ htmlcov/
 # Markdown docs other than README.md are kept local, not published
 *.md
 !README.md
+
+# >>> dev_stack managed (do not edit) >>>
+decisions.tsv
+.audit/
+# <<< dev_stack managed <<<
