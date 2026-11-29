@@ -1,3 +1,5 @@
+"""Request ticker and end-of-day price data from EODHD."""
+
 from __future__ import annotations
 
 from typing import Any
@@ -19,13 +21,14 @@ _RETRY = Retry(
 
 
 class EodhdApiError(RuntimeError):
-    """Raised for non-2xx responses from the EODHD API."""
+    """Report a non-2xx response from the EODHD API."""
 
 
 class EodhdClient:
-    """Thin wrapper around the EODHD REST API."""
+    """Provide a thin wrapper around the EODHD REST API."""
 
     def __init__(self, api_token: str, base_url: str = BASE_URL, timeout: float = 30.0) -> None:
+        """Initialize the API endpoint, credentials and HTTP session."""
         self.api_token = api_token
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
@@ -57,11 +60,12 @@ class EodhdClient:
         type_: str | None = "common_stock",
         delisted: bool = False,
     ) -> list[dict[str, Any]]:
-        """Get all currently active tickers listed on an exchange.
+        """Get tickers listed on an exchange.
 
         `exchange_code` is a single exchange, e.g. 'NYSE' or 'NASDAQ' (not
         the unified 'US' code). `type_` filters by asset type (e.g.
         'common_stock'); pass None to omit the filter entirely.
+        Set `delisted` to request inactive tickers instead.
         """
         params: dict[str, Any] = {}
         if type_ is not None:
@@ -77,8 +81,27 @@ class EodhdClient:
         from_: str | None = None,
         to: str | None = None,
         order: str | None = None,
+        *,
+        exchange: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Get end-of-day OHLCV history for a single symbol (1 API call)."""
+        """Get end-of-day OHLCV history for a single symbol (1 API call).
+
+        NYSE and NASDAQ symbols use EODHD's unified US exchange suffix. Other
+        exchanges use their supplied code. If `exchange` is omitted, the
+        symbol is passed through unchanged.
+
+        Raises:
+            ValueError: If `exchange` is empty or whitespace.
+        """
+        if exchange is not None:
+            exchange_code = exchange.strip().upper()
+            if not exchange_code:
+                raise ValueError("exchange must not be empty")
+            if exchange_code in ("NYSE", "NASDAQ"):
+                exchange_code = "US"
+            symbol = symbol.upper()
+            if not symbol.endswith(f".{exchange_code}"):
+                symbol = f"{symbol}.{exchange_code}"
         params: dict[str, Any] = {"period": period}
         if from_ is not None:
             params["from"] = from_

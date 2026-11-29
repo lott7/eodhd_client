@@ -1,3 +1,5 @@
+"""Define local paths for EODHD logs and ingest state."""
+
 from __future__ import annotations
 
 from util.logging_config import EXTERNAL_LOG_ROOT

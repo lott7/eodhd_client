@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 import pandas as pd
 import pytest
 
-from eodhd_client.client import EodhdApiError
+from eodhd_client.client import EodhdApiError, EodhdClient
 from eodhd_client.ingest import IngestCheckpoint, pull_symbol, reset_ingest_state, run_ingest
 
 
@@ -70,6 +70,24 @@ def test_pull_symbol_supports_ad_hoc_single_symbol_usage() -> None:
         from_="2026-07-01",
         to="2026-07-31",
     )
+
+
+@patch("eodhd_client.client.requests.Session.get")
+def test_pull_symbol_requests_eodhd_us_symbol(mock_get: MagicMock) -> None:
+    mock_get.return_value.status_code = 200
+    mock_get.return_value.json.return_value = _eod_rows()
+
+    outcome = pull_symbol(
+        EodhdClient(api_token="test-token"),
+        symbol="aapl",
+        exchange="NASDAQ",
+        start=dt.date(2026, 7, 1),
+    )
+
+    assert outcome.succeeded is True
+    assert outcome.equities_df is not None
+    assert mock_get.call_args.args[0].endswith("eod/AAPL.US")
+    assert mock_get.call_args.kwargs["params"]["from"] == "2026-07-01"
 
 
 @patch("eodhd_client.ingest.UsEquitiesTable")
@@ -270,7 +288,7 @@ def test_run_ingest_saves_checkpoint_after_each_successful_symbol(
     client = MagicMock()
 
     def _get_eod_prices(
-        symbol: str, from_: str | None = None, to: str | None = None
+        symbol: str, exchange: str, from_: str | None = None, to: str | None = None
     ) -> list[dict[str, object]]:
         state = IngestCheckpoint(checkpoint_path).load()
         if symbol == "MSFT":
@@ -624,7 +642,9 @@ def test_run_ingest_forwards_start_and_end_to_the_client(
         end=dt.date(2026, 7, 1),
     )
 
-    client.get_eod_prices.assert_called_once_with("AAPL", from_="2026-01-01", to="2026-07-01")
+    client.get_eod_prices.assert_called_once_with(
+        "AAPL", exchange="NYSE", from_="2026-01-01", to="2026-07-01"
+    )
 
 
 @patch("eodhd_client.ingest.UsEquitiesTable")

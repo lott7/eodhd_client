@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import argparse
 
-from util.db import get_engine
+from util.db import get_sql_engine
 
 from eodhd_client.client import EodhdClient
 from eodhd_client.config import get_logger, load_config
@@ -27,13 +27,14 @@ def _parse_symbols(value: str | None) -> list[str] | None:
 
 
 def main() -> None:
+    """Run an ingest pass for the requested symbols."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--symbols", type=str, default=None)
     args = parser.parse_args()
 
     config = load_config()
     client = EodhdClient(api_token=config["api_token"])
-    engine = get_engine()
+    engine = get_sql_engine()
     rate_limiter = RateLimiter(RATE_LIMIT_PATH, daily_budget=23)
 
     summary = run_ingest(

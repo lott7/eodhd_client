@@ -30,7 +30,6 @@ repos:
     rev: af40b43a2ed6052c3f1253067d1ea104466874ed
     hooks:
       - id: slop-check
-        exclude: "^(README\\.md)$"
       - id: slop-check-commit-msg
       - id: decision-log-slop
       - id: block-env-files

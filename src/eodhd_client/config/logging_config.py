@@ -1,3 +1,5 @@
+"""Configure logging for EODHD operations."""
+
 from __future__ import annotations
 
 import logging

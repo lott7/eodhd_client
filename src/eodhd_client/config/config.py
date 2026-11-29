@@ -1,3 +1,5 @@
+"""Load the local EODHD API configuration."""
+
 from __future__ import annotations
 
 import json

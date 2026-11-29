@@ -59,16 +59,39 @@ def test_get_eod_prices_parses_response(mock_get: Mock) -> None:
     result = client.get_eod_prices("AAPL")
 
     assert result == [{"date": "2026-07-01", "close": 1.5}]
+    assert mock_get.call_args[0][0].endswith("eod/AAPL")
 
 
+@pytest.mark.parametrize(
+    ("symbol", "exchange", "expected"),
+    [
+        ("aam", "NYSE", "AAM.US"),
+        ("aapl", "NASDAQ", "AAPL.US"),
+        ("brk.b", "NYSE", "BRK.B.US"),
+        ("aapl.us", "NYSE", "AAPL.US"),
+        ("vod", "LSE", "VOD.LSE"),
+    ],
+)
 @patch("eodhd_client.client.requests.Session.get")
-def test_get_eod_prices_formats_us_exchange_symbols(mock_get: Mock) -> None:
+def test_get_eod_prices_formats_exchange_symbols(
+    mock_get: Mock, symbol: str, exchange: str, expected: str
+) -> None:
     mock_get.return_value = _mock_response(200, json_data=[])
     client = EodhdClient(api_token="tok")
 
-    client.get_eod_prices("aam", exchange="NYSE")
+    client.get_eod_prices(symbol, exchange=exchange)
 
-    assert mock_get.call_args[0][0].endswith("eod/AAM.US")
+    assert mock_get.call_args[0][0].endswith(f"eod/{expected}")
+
+
+@patch("eodhd_client.client.requests.Session.get")
+def test_get_eod_prices_rejects_empty_exchange(mock_get: Mock) -> None:
+    client = EodhdClient(api_token="tok")
+
+    with pytest.raises(ValueError, match="exchange"):
+        client.get_eod_prices("AAPL", exchange=" ")
+
+    mock_get.assert_not_called()
 
 
 @patch("eodhd_client.client.requests.Session.get")

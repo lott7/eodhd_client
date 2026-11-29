@@ -1,3 +1,5 @@
+"""Synchronize the curated NYSE and NASDAQ ticker universe."""
+
 from __future__ import annotations
 
 from typing import Any

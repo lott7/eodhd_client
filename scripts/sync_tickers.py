@@ -7,7 +7,7 @@ run_ingest.py's daily run.
 
 from __future__ import annotations
 
-from util.db import get_engine
+from util.db import get_sql_engine
 
 from eodhd_client.client import EodhdClient
 from eodhd_client.config import get_logger, load_config
@@ -17,9 +17,10 @@ logger = get_logger()
 
 
 def main() -> None:
+    """Synchronize the curated ticker universe."""
     config = load_config()
     client = EodhdClient(api_token=config["api_token"])
-    engine = get_engine()
+    engine = get_sql_engine()
 
     df = sync_tickers(engine, client)
     logger.info(
