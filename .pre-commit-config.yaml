@@ -27,7 +27,7 @@ repos:
         types: [python]
         pass_filenames: false
   - repo: https://github.com/lott7/dev_stack
-    rev: v1
+    rev: af40b43a2ed6052c3f1253067d1ea104466874ed
     hooks:
       - id: slop-check
         exclude: "^(README\\.md)$"
