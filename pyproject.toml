@@ -5,11 +5,11 @@ description = "EODHD API client + curated NYSE/NASDAQ EOD price ingest pipeline.
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
-
-[project.dependencies]
-requests = ">=2.31"
-urllib3 = ">=2.0"
-pandas = ">=2.0"
+dependencies = [
+    "requests>=2.31",
+    "urllib3>=2.0",
+    "pandas>=2.0",
+]
 
 [build-system]
 requires = ["setuptools>=61.0", "wheel"]
@@ -17,4 +17,4 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
 package-dir = { "" = "src" }
-packages = ["eodhd_client"]
+packages = ["eodhd_client", "eodhd_client.config"]

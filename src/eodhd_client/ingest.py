@@ -1,3 +1,5 @@
+"""Ingest EOD price history and track per-symbol progress."""
+
 from __future__ import annotations
 
 import datetime as dt
@@ -20,6 +22,8 @@ ERROR = "error"
 
 @dataclass(frozen=True)
 class PullOutcome:
+    """Describe the result of a single-symbol price pull."""
+
     attempted: bool
     succeeded: bool
     equities_df: pd.DataFrame | None
@@ -28,21 +32,23 @@ class PullOutcome:
 
 
 class IngestCheckpoint:
-    """Local checkpoint of per-symbol ingest status (pending/done/error).
+    """Store per-symbol ingest status in a local checkpoint.
 
-    Kept in a local JSON file (gitignored), NOT the SQL DB — this is
-    operational/progress state, not clean research data.
+    The gitignored JSON file holds operational progress, not SQL research data.
     """
 
     def __init__(self, state_path: Path) -> None:
+        """Initialize the checkpoint file path."""
         self.state_path = state_path
 
     def load(self) -> dict[str, dict[str, Any]]:
+        """Load checkpoint entries, returning an empty mapping for a new file."""
         if not self.state_path.exists():
             return {}
         return dict(json.loads(self.state_path.read_text(encoding="utf-8")))
 
     def save(self, state: dict[str, dict[str, Any]]) -> None:
+        """Save checkpoint entries to the local JSON file."""
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
         self.state_path.write_text(json.dumps(state, default=str), encoding="utf-8")
 
@@ -245,7 +251,7 @@ def _needs_refetch(
     start: dt.date | None,
     end: dt.date | None,
 ) -> bool:
-    """Whether a symbol should be pulled again for the requested range.
+    """Determine whether a symbol needs another pull for the requested range.
 
     Re-pulls are driven only by the requested upper bound. Once a symbol
     has been ingested through a given `end_date`, asking again with an
@@ -258,9 +264,7 @@ def _needs_refetch(
         return True
     if end is not None and existing_status["end_date"] < end:
         return True
-    if start is not None and end is None and existing_status["end_date"] < start:
-        return True
-    return False
+    return start is not None and end is None and bool(existing_status["end_date"] < start)
 
 
 def run_ingest(

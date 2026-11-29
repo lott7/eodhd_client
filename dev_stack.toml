@@ -2,29 +2,8 @@ python = "3.13"
 src_dir = "src"
 extra_checkouts = ["lott7/util"]
 
-# Baseline: existing findings. Remove entries as files are fixed.
-[ruff.per_file_ignores]
-"pyproject.toml" = ["RUF200"]
-"scripts/run_ingest.py" = ["D103"]
-"scripts/sync_tickers.py" = ["D103"]
-"src/eodhd_client/__init__.py" = ["D104"]
-"src/eodhd_client/client.py" = ["D100", "D107"]
-"src/eodhd_client/config/__init__.py" = ["D104", "F401"]
-"src/eodhd_client/config/config.py" = ["D100"]
-"src/eodhd_client/config/logging_config.py" = ["D100"]
-"src/eodhd_client/ingest.py" = ["D100", "D101", "D102", "D107", "SIM103"]
-"src/eodhd_client/paths.py" = ["D100"]
-"src/eodhd_client/rate_limiter.py" = ["D100", "D102", "D107"]
-"src/eodhd_client/tickers.py" = ["D100"]
-
 [mypy]
 files = ["src", "tests"]
 mypy_path = ["src"]
 explicit_package_bases = true
 ignore_missing_imports = ["pandas", "pytest", "requests", "sqlalchemy.*", "util.*"]
-# Baseline: modules with existing strict errors. Remove entries as modules are fixed.
-ignore_errors = ["tests.test_client", "eodhd_client.tickers", "eodhd_client.ingest"]
-
-# Baseline: README uses em dashes. Remove once rewritten.
-[slop]
-exclude = ["README.md"]
