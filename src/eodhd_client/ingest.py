@@ -22,7 +22,16 @@ ERROR = "error"
 
 @dataclass(frozen=True)
 class PullOutcome:
-    """Describe the result of a single-symbol price pull."""
+    """Describe the result of a single-symbol price pull.
+
+    Attributes:
+        attempted: Whether an API call was made.
+        succeeded: Whether the API call returned without an error.
+        equities_df: Price rows ready to upsert. None if the API returned no rows or the pull
+            failed.
+        status_row: Ingest status record to upsert. None if there is nothing to record.
+        error: Error message from a failed pull. None on success.
+    """
 
     attempted: bool
     succeeded: bool
@@ -38,25 +47,43 @@ class IngestCheckpoint:
     """
 
     def __init__(self, state_path: Path) -> None:
-        """Initialize the checkpoint file path."""
+        """Initialize the checkpoint file path.
+
+        Args:
+            state_path: JSON file that holds the checkpoint. It need not exist yet.
+        """
         self.state_path = state_path
 
     def load(self) -> dict[str, dict[str, Any]]:
-        """Load checkpoint entries, returning an empty mapping for a new file."""
+        """Load checkpoint entries, returning an empty mapping for a new file.
+
+        Returns:
+            Status record per symbol.
+        """
         if not self.state_path.exists():
             return {}
         return dict(json.loads(self.state_path.read_text(encoding="utf-8")))
 
     def save(self, state: dict[str, dict[str, Any]]) -> None:
-        """Save checkpoint entries to the local JSON file."""
+        """Save checkpoint entries to the local JSON file.
+
+        Args:
+            state: Status record per symbol. Replaces the file contents.
+        """
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
         self.state_path.write_text(json.dumps(state, default=str), encoding="utf-8")
 
     def sync_with_selected_symbols(self, selected_symbols: list[str]) -> dict[str, dict[str, Any]]:
         """Re-seed the checkpoint from the current tracked-symbol set.
 
-        Newly-tracked symbols are added as pending; symbols no longer
-        tracked are dropped entirely (they stop being ingested).
+        Newly tracked symbols are added as pending. Symbols no longer tracked are dropped, so
+        they stop being ingested.
+
+        Args:
+            selected_symbols: Symbols that should be tracked.
+
+        Returns:
+            The saved status record per symbol.
         """
         state = self.load()
         new_state = {
@@ -67,7 +94,11 @@ class IngestCheckpoint:
         return new_state
 
     def reset(self) -> dict[str, dict[str, Any]]:
-        """Re-queue every known symbol as pending (e.g. for a paid-plan backfill)."""
+        """Re-queue every known symbol as pending, for example for a paid-plan backfill.
+
+        Returns:
+            The saved status record per symbol.
+        """
         state = self.load()
         for record in state.values():
             record["status"] = PENDING
@@ -85,6 +116,14 @@ def _resolve_ingest_targets(
     Delisted symbols still have real historical EOD data worth ingesting
     once; excluding them here would drop that history from us_equities
     entirely for any symbol delisted before its first successful pull.
+
+    Args:
+        engine: Database engine holding the tickers table.
+        schema: Database schema of the tickers table. None uses the default schema.
+        symbols: Restrict the result to these symbols. None keeps every tracked symbol.
+
+    Returns:
+        One (symbol, exchange, delisted) tuple per tracked ticker.
     """
     table = UsTickersTable(engine, schema=schema)
     tickers_df = table.read()
@@ -184,7 +223,7 @@ def _pull_symbol(
             "delisted": True if ticker_delisted else None,
         }
     elif ticker_delisted:
-        # No rows at all (e.g. truly no price history ever) — still record a
+        # No rows at all (for example no price history ever). Still record a
         # status row so this symbol stops being force-selected every run.
         today = dt.datetime.now(dt.UTC).date()
         fallback_start = existing_status["start_date"] if existing_status is not None else today
@@ -214,7 +253,24 @@ def pull_symbol(
     end: dt.date | None = None,
     ticker_delisted: bool = False,
 ) -> PullOutcome:
-    """Pull one symbol without running a full ingest pass."""
+    """Pull one symbol without running a full ingest pass.
+
+    An API error is reported in the returned outcome, not raised.
+
+    Args:
+        client: API client used for the request.
+        symbol: Ticker symbol to pull.
+        exchange: Exchange code of the symbol.
+        existing_status: Recorded coverage for the symbol. The new status row widens this
+            date range. None if the symbol has no status yet.
+        start: First date to request. None leaves the start unbounded.
+        end: Last date to request. None leaves the end unbounded.
+        ticker_delisted: Whether the ticker is marked delisted. A delisted ticker always gets
+            a status row, even when the API returns no rows.
+
+    Returns:
+        The pull result, including price rows and the status row to record.
+    """
     return _pull_symbol(
         client=client,
         symbol=symbol,
@@ -259,6 +315,14 @@ def _needs_refetch(
     A symbol with no requested range never needs refetching just because
     it's DONE; one is only owed a refetch when a caller asks for dates
     later than what us_equities_ingest_status already records as covered.
+
+    Args:
+        existing_status: Recorded coverage for the symbol. None if the symbol has no status.
+        start: Requested first date. None if not requested.
+        end: Requested last date. None if not requested.
+
+    Returns:
+        True if the requested range reaches past the recorded coverage.
     """
     if existing_status is None:
         return True
@@ -277,18 +341,28 @@ def run_ingest(
     start: dt.date | None = None,
     end: dt.date | None = None,
 ) -> dict[str, int]:
-    """Run one ingest pass: pull EOD history for pending/under-covered symbols.
+    """Run one ingest pass: pull EOD history for pending or under-covered symbols.
 
-    `start`/`end` (optional) request a specific date range from the API
-    for this pass. A symbol already marked DONE is skipped unless
-    `start`/`end` fall outside the range already recorded for it in
-    us_equities_ingest_status, in which case it's refetched to fill the gap.
-    Symbols marked delisted in `us_equities_ingest_status` are never
-    refetched again; newly delisted symbols get one final pull and are
-    then marked delisted there forever. Each symbol's DB writes commit
-    atomically, and the checkpoint is saved after each symbol.
-    Bounded by the remaining daily call budget. Returns a summary of how
-    many symbols were attempted/succeeded/failed this run.
+    `start` and `end` request a specific date range from the API for this pass. A symbol
+    already marked DONE is skipped unless `start` or `end` fall outside the range recorded for
+    it in us_equities_ingest_status, in which case it is refetched to fill the gap.
+    Symbols marked delisted in `us_equities_ingest_status` are never refetched again. Newly
+    delisted symbols get one final pull and are then marked delisted there for good. Each
+    symbol's DB writes commit atomically, and the checkpoint is saved after each symbol.
+    The pass stops at the remaining daily call budget.
+
+    Args:
+        engine: Database engine for the tickers, equities and ingest status tables.
+        client: API client used for price requests.
+        checkpoint_path: JSON file that holds per-symbol progress.
+        rate_limiter: Daily call budget. Its remaining calls cap the symbols pulled.
+        schema: Database schema of the tables. None uses the default schema.
+        symbols: Restrict the pass to these symbols. None covers every tracked symbol.
+        start: First date to request. None leaves the start unbounded.
+        end: Last date to request. None leaves the end unbounded.
+
+    Returns:
+        Counts of symbols "attempted", "succeeded" and "failed" in this pass.
     """
     checkpoint = IngestCheckpoint(checkpoint_path)
     ingest_targets = _resolve_ingest_targets(engine, schema=schema, symbols=symbols)
@@ -358,5 +432,9 @@ def run_ingest(
 
 
 def reset_ingest_state(checkpoint_path: Path) -> None:
-    """Re-queue all known symbols as pending (for a full backfill re-run)."""
+    """Re-queue all known symbols as pending, for a full backfill re-run.
+
+    Args:
+        checkpoint_path: JSON file that holds per-symbol progress.
+    """
     IngestCheckpoint(checkpoint_path).reset()

@@ -11,8 +11,8 @@ from util.db import UsTickersTable
 from .client import EodhdClient
 from .config import get_logger
 
-# Fetched as two separate exchange-code calls (not the unified 'US' code)
-# so ticker metadata is scoped exactly to NYSE + NASDAQ.
+# Scoped to NYSE and NASDAQ by fetching each exchange code separately
+# instead of the unified 'US' code.
 _EXCHANGES = ("NYSE", "NASDAQ")
 logger = get_logger()
 
@@ -39,11 +39,19 @@ def _fetch_tickers_df(client: EodhdClient, delisted: bool) -> pd.DataFrame:
 
 
 def sync_tickers(engine: Engine, client: EodhdClient, schema: str | None = None) -> pd.DataFrame:
-    """Pull NYSE + NASDAQ common-stock tickers, including delisted rows.
+    """Pull NYSE and NASDAQ common-stock tickers, including delisted rows.
 
-    The active + delisted calls cost four EODHD API requests total across
-    NYSE and NASDAQ. Delisted rows keep `delisted=True`; active rows keep
-    `delisted=None`.
+    The active and delisted calls cost four EODHD API requests in total across
+    NYSE and NASDAQ. Delisted rows keep `delisted=True` and active rows keep
+    `delisted=None`. Rows duplicated across the two sets are logged, and the last one wins.
+
+    Args:
+        engine: Database engine holding the tickers table.
+        client: API client used for the ticker requests.
+        schema: Database schema of the tickers table. None uses the default schema.
+
+    Returns:
+        The deduplicated ticker rows that were upserted.
     """
     table = UsTickersTable(engine, schema=schema, create_if_missing=True)
     active_df = _fetch_tickers_df(client, delisted=False)
