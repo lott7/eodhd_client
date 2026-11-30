@@ -9,16 +9,25 @@ from typing import Any
 
 from util.env import ENV_PATH  # noqa: F401  (imported for its .env-loading side effect)
 
-# Config (the EODHD API token) lives outside the repo, so no
-# secrets are committed to source control. The path itself comes from
-# util/.env's EODHD_CONFIG_PATH.
+# The config file holds the EODHD API token. It lives outside the repo so the
+# token is never committed. Its path comes from EODHD_CONFIG_PATH in util/.env.
 DEFAULT_CONFIG_PATH = Path(os.environ.get("EODHD_CONFIG_PATH", default=""))
 
 
 def load_config(path: Path | None = None) -> dict[str, Any]:
-    """Load EODHD API config from a JSON file under EODHD_CONFIG_PATH.
+    """Load the EODHD API config from a JSON file.
 
-    Expected keys: api_token.
+    The file must contain a non-empty `api_token` key.
+
+    Args:
+        path: Config file to read. None uses the path from EODHD_CONFIG_PATH.
+
+    Returns:
+        The parsed config.
+
+    Raises:
+        FileNotFoundError: If the config file does not exist.
+        ValueError: If `api_token` is missing or empty.
     """
     config_path = path or DEFAULT_CONFIG_PATH
     if not config_path.exists():

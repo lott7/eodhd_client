@@ -21,14 +21,20 @@ _RETRY = Retry(
 
 
 class EodhdApiError(RuntimeError):
-    """Report a non-2xx response from the EODHD API."""
+    """Signal a response from the EODHD API with a status other than 200."""
 
 
 class EodhdClient:
     """Provide a thin wrapper around the EODHD REST API."""
 
     def __init__(self, api_token: str, base_url: str = BASE_URL, timeout: float = 30.0) -> None:
-        """Initialize the API endpoint, credentials and HTTP session."""
+        """Initialize the API endpoint, credentials and HTTP session.
+
+        Args:
+            api_token: EODHD API token sent with every request.
+            base_url: API root URL. A trailing slash is removed.
+            timeout: Per-request timeout in seconds.
+        """
         self.api_token = api_token
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
@@ -62,10 +68,17 @@ class EodhdClient:
     ) -> list[dict[str, Any]]:
         """Get tickers listed on an exchange.
 
-        `exchange_code` is a single exchange, e.g. 'NYSE' or 'NASDAQ' (not
-        the unified 'US' code). `type_` filters by asset type (e.g.
-        'common_stock'); pass None to omit the filter entirely.
-        Set `delisted` to request inactive tickers instead.
+        Args:
+            exchange_code: Single exchange such as "NYSE" or "NASDAQ", not the unified "US"
+                code.
+            type_: Asset type filter such as "common_stock". None omits the filter.
+            delisted: Request inactive tickers instead of active ones.
+
+        Returns:
+            One ticker record per listing, as returned by the API.
+
+        Raises:
+            EodhdApiError: If the API returns a status other than 200.
         """
         params: dict[str, Any] = {}
         if type_ is not None:
@@ -90,8 +103,21 @@ class EodhdClient:
         exchanges use their supplied code. If `exchange` is omitted, the
         symbol is passed through unchanged.
 
+        Args:
+            symbol: Ticker symbol, with or without the exchange suffix.
+            period: Bar size: "d" daily, "w" weekly or "m" monthly.
+            from_: Start date as YYYY-MM-DD. None leaves the start unbounded.
+            to: End date as YYYY-MM-DD. None leaves the end unbounded.
+            order: Sort order, "a" ascending or "d" descending. None uses the API default.
+            exchange: Exchange code used to build the EODHD symbol suffix. None passes
+                `symbol` unchanged.
+
+        Returns:
+            One OHLCV record per bar, as returned by the API.
+
         Raises:
             ValueError: If `exchange` is empty or whitespace.
+            EodhdApiError: If the API returns a status other than 200.
         """
         if exchange is not None:
             exchange_code = exchange.strip().upper()
