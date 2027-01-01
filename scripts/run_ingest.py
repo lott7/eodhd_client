@@ -7,13 +7,14 @@ Pass `--symbols` for an ad-hoc subset.
 from __future__ import annotations
 
 import argparse
+import datetime
 
 from util.db import get_sql_engine
 
 from eodhd_client.client import EodhdClient
 from eodhd_client.config import get_logger, load_config
 from eodhd_client.ingest import run_ingest
-from eodhd_client.paths import CHECKPOINT_PATH, RATE_LIMIT_PATH
+from eodhd_client.paths import RATE_LIMIT_PATH
 from eodhd_client.rate_limiter import RateLimiter
 
 logger = get_logger()
@@ -30,19 +31,23 @@ def main() -> None:
     """Run an ingest pass for the requested symbols."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--symbols", type=str, default=None)
-    args = parser.parse_args()
+    parser.add_argument("--force", action="store_true", help="Pull every tracked symbol again")
+    parser.parse_args()
 
     config = load_config()
     client = EodhdClient(api_token=config["api_token"])
     engine = get_sql_engine()
-    rate_limiter = RateLimiter(RATE_LIMIT_PATH, daily_budget=23)
+    rate_limiter = RateLimiter(RATE_LIMIT_PATH, daily_budget=30000)
 
     summary = run_ingest(
         engine,
         client,
-        CHECKPOINT_PATH,
         rate_limiter,
-        symbols=_parse_symbols(args.symbols),
+        symbols=None,  # _parse_symbols(args.symbols),
+        start=datetime.date(1999, 12, 1),
+        end=datetime.date.today(),
+        force=True,  # args.force,
+        full_history=True,
     )
     logger.info("Ingest run summary: %s", summary)
 
