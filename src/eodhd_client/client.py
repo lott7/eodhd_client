@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+import time
 from typing import Any
 
 import requests
@@ -14,10 +16,13 @@ BASE_URL = "https://eodhd.com/api"
 # fresh TCP+TLS handshake on every request.
 _RETRY = Retry(
     total=3,
+    connect=0,
     backoff_factor=0.5,
     status_forcelist=(429, 500, 502, 503, 504),
     allowed_methods=("GET",),
 )
+
+logger = logging.getLogger("eodhd_client")
 
 
 class EodhdApiError(RuntimeError):
@@ -48,7 +53,15 @@ class EodhdClient:
         if params:
             query.update(params)
         url = f"{self.base_url}/{path.lstrip('/')}"
-        response = self._session.get(url, params=query, timeout=self.timeout)
+        for delay in (5, 10, 20):
+            try:
+                response = self._session.get(url, params=query, timeout=self.timeout)
+                break
+            except requests.ConnectionError:
+                logger.warning("EODHD connection failed; retrying in %d seconds", delay)
+                time.sleep(delay)
+        else:
+            response = self._session.get(url, params=query, timeout=self.timeout)
         if response.status_code == 401:
             raise EodhdApiError(
                 f"EODHD API returned 401 Unauthorized for {url} — check the api_token."

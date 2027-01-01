@@ -1,8 +1,10 @@
 from __future__ import annotations
 
-from unittest.mock import Mock, patch
+import socket
+from unittest.mock import Mock, call, patch
 
 import pytest
+import requests
 
 from eodhd_client.client import EodhdApiError, EodhdClient
 
@@ -110,3 +112,48 @@ def test_non_200_raises_clear_error(mock_get: Mock) -> None:
 
     with pytest.raises(EodhdApiError, match="500"):
         client.get_eod_prices("AAPL")
+
+
+@patch("time.sleep")
+@patch("eodhd_client.client.requests.Session.get")
+def test_connection_error_retries_with_backoff(
+    mock_get: Mock, mock_sleep: Mock
+) -> None:
+    mock_get.side_effect = [
+        requests.ConnectionError("DNS unavailable"),
+        requests.ConnectionError("DNS unavailable"),
+        _mock_response(200, json_data=[]),
+    ]
+
+    assert EodhdClient(api_token="tok").get_eod_prices("AAPL") == []
+    assert mock_get.call_count == 3
+    assert mock_sleep.call_args_list == [call(5), call(10)]
+
+
+@patch("time.sleep")
+@patch("eodhd_client.client.requests.Session.get")
+def test_persistent_connection_error_stops_after_retries(
+    mock_get: Mock, mock_sleep: Mock
+) -> None:
+    mock_get.side_effect = requests.ConnectionError("DNS unavailable")
+
+    with pytest.raises(requests.ConnectionError, match="DNS unavailable"):
+        EodhdClient(api_token="tok").get_eod_prices("AAPL")
+
+    assert mock_get.call_count == 4
+    assert mock_sleep.call_args_list == [call(5), call(10), call(20)]
+
+
+@patch("time.sleep")
+@patch("socket.getaddrinfo", side_effect=socket.gaierror("DNS unavailable"))
+def test_dns_failure_retries_through_real_http_adapter(
+    mock_resolve: Mock, mock_sleep: Mock
+) -> None:
+    client = EodhdClient(api_token="tok")
+    client._session.trust_env = False
+
+    with pytest.raises(requests.ConnectionError):
+        client.get_eod_prices("AAPL")
+
+    assert mock_resolve.call_count == 4
+    assert mock_sleep.call_args_list == [call(5), call(10), call(20)]

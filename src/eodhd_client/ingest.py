@@ -3,21 +3,19 @@
 from __future__ import annotations
 
 import datetime as dt
-import json
+import logging
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
 import pandas as pd
+from sqlalchemy import func, select
 from sqlalchemy.engine import Engine
 from util.db import UsEquitiesIngestStatusTable, UsEquitiesTable, UsTickersTable
 
 from .client import EodhdApiError, EodhdClient
 from .rate_limiter import RateLimiter
 
-PENDING = "pending"
-DONE = "done"
-ERROR = "error"
+logger = logging.getLogger("eodhd_client")
 
 
 @dataclass(frozen=True)
@@ -40,76 +38,10 @@ class PullOutcome:
     error: str | None = None
 
 
-class IngestCheckpoint:
-    """Store per-symbol ingest status in a local checkpoint.
-
-    The gitignored JSON file holds operational progress, not SQL research data.
-    """
-
-    def __init__(self, state_path: Path) -> None:
-        """Initialize the checkpoint file path.
-
-        Args:
-            state_path: JSON file that holds the checkpoint. It need not exist yet.
-        """
-        self.state_path = state_path
-
-    def load(self) -> dict[str, dict[str, Any]]:
-        """Load checkpoint entries, returning an empty mapping for a new file.
-
-        Returns:
-            Status record per symbol.
-        """
-        if not self.state_path.exists():
-            return {}
-        return dict(json.loads(self.state_path.read_text(encoding="utf-8")))
-
-    def save(self, state: dict[str, dict[str, Any]]) -> None:
-        """Save checkpoint entries to the local JSON file.
-
-        Args:
-            state: Status record per symbol. Replaces the file contents.
-        """
-        self.state_path.parent.mkdir(parents=True, exist_ok=True)
-        self.state_path.write_text(json.dumps(state, default=str), encoding="utf-8")
-
-    def sync_with_selected_symbols(self, selected_symbols: list[str]) -> dict[str, dict[str, Any]]:
-        """Re-seed the checkpoint from the current tracked-symbol set.
-
-        Newly tracked symbols are added as pending. Symbols no longer tracked are dropped, so
-        they stop being ingested.
-
-        Args:
-            selected_symbols: Symbols that should be tracked.
-
-        Returns:
-            The saved status record per symbol.
-        """
-        state = self.load()
-        new_state = {
-            symbol: state.get(symbol, {"status": PENDING, "last_attempted_at": None})
-            for symbol in selected_symbols
-        }
-        self.save(new_state)
-        return new_state
-
-    def reset(self) -> dict[str, dict[str, Any]]:
-        """Re-queue every known symbol as pending, for example for a paid-plan backfill.
-
-        Returns:
-            The saved status record per symbol.
-        """
-        state = self.load()
-        for record in state.values():
-            record["status"] = PENDING
-        self.save(state)
-        return state
-
-
 def _resolve_ingest_targets(
     engine: Engine,
     schema: str | None = None,
-    symbols: list[str] | None = None,
+    symbols: list[tuple[str, str]] | None = None,
 ) -> list[tuple[str, str, bool]]:
     """Return every tracked (symbol, exchange, delisted) row.
 
@@ -120,65 +52,135 @@ def _resolve_ingest_targets(
     Args:
         engine: Database engine holding the tickers table.
         schema: Database schema of the tickers table. None uses the default schema.
-        symbols: Restrict the result to these symbols. None keeps every tracked symbol.
+        symbols: Restrict the result to these (symbol, exchange) pairs. None keeps all tickers.
 
     Returns:
         One (symbol, exchange, delisted) tuple per tracked ticker.
     """
+    if symbols is not None and any(
+        not isinstance(pair, tuple)
+        or len(pair) != 2
+        or not all(isinstance(value, str) and value for value in pair)
+        for pair in symbols
+    ):
+        raise ValueError("symbols must contain (symbol, exchange) string pairs")
+
     table = UsTickersTable(engine, schema=schema)
     tickers_df = table.read()
     if tickers_df.empty:
         return []
-    if symbols is not None:
-        tickers_df = tickers_df[tickers_df["symbol"].isin(set(symbols))]
-    return list(
+    targets = list(
         zip(tickers_df["symbol"], tickers_df["exchange"], tickers_df["delisted"], strict=True)
     )
+    if symbols is None:
+        return targets
+    selected = set(symbols)
+    return [target for target in targets if (target[0], target[1]) in selected]
 
 
 def _is_delisted(value: object) -> bool:
     return value is True
 
 
-def _build_symbol_plans(
-    ingest_targets: list[tuple[str, str, bool]],
-    checkpoint_state: dict[str, dict[str, Any]],
-    status_by_key: dict[tuple[str, str], dict[str, Any]],
-) -> dict[str, dict[str, Any]]:
-    plans: dict[str, dict[str, Any]] = {}
-    for symbol, exchange, ticker_delisted in ingest_targets:
-        plans[symbol] = {
-            "exchange": exchange,
-            "ticker_delisted": _is_delisted(ticker_delisted),
-            "checkpoint_status": checkpoint_state.get(symbol, {}).get("status", PENDING),
-            "last_attempted_at": checkpoint_state.get(symbol, {}).get("last_attempted_at"),
-            "status_row": status_by_key.get((symbol, exchange)),
-        }
-    return plans
+def _needs_history_scan(
+    status: dict[str, Any] | None, start: dt.date, end: dt.date, delisted: bool
+) -> bool:
+    if (
+        status is None
+        or status["history_checked_from"] is None
+        or status["history_checked_to"] is None
+    ):
+        return True
+    if start < status["history_checked_from"]:
+        return True
+    if delisted and not _is_delisted(status["delisted"]):
+        return True
+    last_date = status["last_trading_date"]
+    checked_to = status["history_checked_to"]
+    return bool(
+        delisted
+        and last_date is not None
+        and checked_to is not None
+        and last_date > checked_to
+        and end > checked_to
+    )
 
 
-def _select_pending_symbols(
-    plans: dict[str, dict[str, Any]],
-    start: dt.date | None,
-    end: dt.date | None,
-) -> list[str]:
-    pending_symbols: list[str] = []
-    for symbol, plan in plans.items():
-        status_row = plan["status_row"]
-        status_delisted = (
-            _is_delisted(status_row.get("delisted")) if status_row is not None else False
+def _optional_status_value(value: object) -> object:
+    return None if pd.isna(value) else value
+
+
+def _pull_history_symbol(
+    client: EodhdClient,
+    symbol: str,
+    exchange: str,
+    status: dict[str, Any] | None,
+    start: dt.date,
+    end: dt.date,
+    delisted: bool,
+    scan_history: bool,
+) -> PullOutcome:
+    request_start = start
+    if not scan_history and status is not None and status["end_date"] is not None:
+        request_start = max(start, status["end_date"] + dt.timedelta(days=1))
+    try:
+        rows = client.get_eod_prices(
+            symbol,
+            exchange=exchange,
+            from_=None if scan_history else request_start.isoformat(),
+            to=end.isoformat(),
         )
-        if status_delisted:
-            continue
-        if plan["ticker_delisted"] and not status_delisted:
-            pending_symbols.append(symbol)
-            continue
-        if plan["checkpoint_status"] == PENDING:
-            pending_symbols.append(symbol)
-            continue
-        if plan["checkpoint_status"] == DONE and _needs_refetch(status_row, start, end):
-            pending_symbols.append(symbol)
-    return pending_symbols
+    except EodhdApiError as exc:
+        return PullOutcome(True, False, None, None, str(exc))
+
+    previous = status or {}
+    dates = [dt.date.fromisoformat(row["date"]) for row in rows]
+    latest = max(dates, default=None)
+    previous_latest = previous.get("last_trading_date")
+    if previous_latest is not None and (latest is None or previous_latest > latest):
+        latest = previous_latest
+    selected = [row for row, date in zip(rows, dates, strict=True) if start <= date <= end]
+    prices = _eod_rows_to_df(symbol, exchange, selected) if selected else None
+    if not rows:
+        logger.warning("EODHD returned no price rows for %s (%s); will retry", symbol, exchange)
+
+    old_start = previous.get("start_date")
+    old_end = previous.get("end_date")
+    if prices is not None:
+        price_start = min(prices["date"])
+        price_end = max(prices["date"])
+        range_start = min(old_start, price_start) if old_start is not None else price_start
+        range_end = max(old_end, price_end) if old_end is not None else price_end
+    elif old_start is not None and old_end is not None:
+        range_start, range_end = old_start, old_end
+    else:
+        range_start = range_end = None
+
+    before_cutoff = bool(delisted and rows and latest is not None and latest < start)
+    if before_cutoff:
+        logger.info("%s (%s): last trading date %s", symbol, exchange, latest)
+    result = "before_cutoff" if before_cutoff else "complete" if selected else "no_data"
+    checked_from = previous.get("history_checked_from")
+    if scan_history:
+        checked_from = start
+    checked_to = end
+
+    return PullOutcome(
+        attempted=True,
+        succeeded=True,
+        equities_df=prices,
+        status_row={
+            "symbol": symbol,
+            "exchange": exchange,
+            "start_date": range_start,
+            "end_date": range_end,
+            "delisted": delisted,
+            "last_trading_date": latest if delisted else None,
+            "history_checked_from": checked_from,
+            "history_checked_to": checked_to,
+            "history_result": result,
+        },
+    )
 
 
 def _pull_symbol(
@@ -202,6 +204,15 @@ def _pull_symbol(
             attempted=True, succeeded=False, equities_df=None, status_row=None, error=str(exc)
         )
 
+    if not rows:
+        logger.warning(
+            "EODHD returned no price rows for %s (%s), requested %s to %s",
+            symbol,
+            exchange,
+            start,
+            end,
+        )
+
     equities_df = _eod_rows_to_df(symbol, exchange, rows) if rows else None
     status_row: dict[str, Any] | None = None
     if rows:
@@ -209,31 +220,29 @@ def _pull_symbol(
         pulled_dates = pd.to_datetime(pulled_df["date"]).dt.date
         pulled_start = pulled_dates.min()
         pulled_end = pulled_dates.max()
-        if existing_status is None:
-            widened_start = pulled_start
-            widened_end = pulled_end
-        else:
-            widened_start = min(existing_status["start_date"], pulled_start)
-            widened_end = max(existing_status["end_date"], pulled_end)
+        old_start = existing_status.get("start_date") if existing_status else None
+        old_end = existing_status.get("end_date") if existing_status else None
+        widened_start = min(old_start, pulled_start) if old_start is not None else pulled_start
+        widened_end = max(old_end, pulled_end) if old_end is not None else pulled_end
         status_row = {
             "symbol": symbol,
             "exchange": exchange,
             "start_date": widened_start,
             "end_date": widened_end,
-            "delisted": True if ticker_delisted else None,
+            "delisted": ticker_delisted,
         }
-    elif ticker_delisted:
-        # No rows at all (for example no price history ever). Still record a
-        # status row so this symbol stops being force-selected every run.
-        today = dt.datetime.now(dt.UTC).date()
-        fallback_start = existing_status["start_date"] if existing_status is not None else today
-        fallback_end = existing_status["end_date"] if existing_status is not None else today
+        if not ticker_delisted:
+            status_row["last_trading_date"] = None
+    else:
         status_row = {
             "symbol": symbol,
             "exchange": exchange,
-            "start_date": fallback_start,
-            "end_date": fallback_end,
-            "delisted": True,
+            "start_date": existing_status.get("start_date") if existing_status else None,
+            "end_date": existing_status.get("end_date") if existing_status else None,
+            "delisted": ticker_delisted,
+            "history_checked_from": start,
+            "history_checked_to": end,
+            "history_result": "no_data",
         }
 
     return PullOutcome(
@@ -324,7 +333,7 @@ def _needs_refetch(
     Returns:
         True if the requested range reaches past the recorded coverage.
     """
-    if existing_status is None:
+    if existing_status is None or existing_status["end_date"] is None:
         return True
     if end is not None and existing_status["end_date"] < end:
         return True
@@ -334,107 +343,173 @@ def _needs_refetch(
 def run_ingest(
     engine: Engine,
     client: EodhdClient,
-    checkpoint_path: Path,
     rate_limiter: RateLimiter,
     schema: str | None = None,
-    symbols: list[str] | None = None,
+    symbols: list[tuple[str, str]] | None = None,
     start: dt.date | None = None,
     end: dt.date | None = None,
+    force: bool = False,
+    full_history: bool = False,
 ) -> dict[str, int]:
-    """Run one ingest pass: pull EOD history for pending or under-covered symbols.
+    """Run one ingest pass for unattempted or under-covered symbols.
 
-    `start` and `end` request a specific date range from the API for this pass. A symbol
-    already marked DONE is skipped unless `start` or `end` fall outside the range recorded for
-    it in us_equities_ingest_status, in which case it is refetched to fill the gap.
-    Symbols marked delisted in `us_equities_ingest_status` are never refetched again. Newly
-    delisted symbols get one final pull and are then marked delisted there for good. Each
-    symbol's DB writes commit atomically, and the checkpoint is saved after each symbol.
-    The pass stops at the remaining daily call budget.
+    Record attempts and coverage in the status table. Retry empty results on a later
+    UTC day, after unattempted symbols. Retry API errors only when forced.
 
     Args:
         engine: Database engine for the tickers, equities and ingest status tables.
         client: API client used for price requests.
-        checkpoint_path: JSON file that holds per-symbol progress.
         rate_limiter: Daily call budget. Its remaining calls cap the symbols pulled.
         schema: Database schema of the tables. None uses the default schema.
-        symbols: Restrict the pass to these symbols. None covers every tracked symbol.
-        start: First date to request. None leaves the start unbounded.
+        symbols: Restrict the pass to these (symbol, exchange) pairs. None covers all tickers.
+        start: First date to store. Non-history mode also uses it as the request start.
         end: Last date to request. None leaves the end unbounded.
+        force: Pull all selected symbols, including completed and recorded delisted symbols.
+        full_history: Scan available history through `end` once, then update active symbols
+            incrementally. Store prices from `start` onward. Requires inclusive date bounds.
 
     Returns:
         Counts of symbols "attempted", "succeeded" and "failed" in this pass.
-    """
-    checkpoint = IngestCheckpoint(checkpoint_path)
-    ingest_targets = _resolve_ingest_targets(engine, schema=schema, symbols=symbols)
-    state = checkpoint.sync_with_selected_symbols(
-        [symbol for symbol, _exchange, _delisted in ingest_targets]
-    )
 
+    Raises:
+        ValueError: If symbols are not pairs or full-history mode lacks valid date bounds.
+    """
+    if full_history and (start is None or end is None or start > end):
+        raise ValueError("full_history requires start and end dates with start <= end")
+
+    ingest_targets = _resolve_ingest_targets(engine, schema=schema, symbols=symbols)
     equities_table = UsEquitiesTable(engine, schema=schema, create_if_missing=True)
     ingest_status_table = UsEquitiesIngestStatusTable(engine, schema=schema, create_if_missing=True)
 
     status_df = ingest_status_table.read()
     status_by_key = {
         (row.symbol, row.exchange): {
-            "start_date": row.start_date,
-            "end_date": row.end_date,
+            "symbol": row.symbol,
+            "exchange": row.exchange,
+            "start_date": _optional_status_value(row.start_date),
+            "end_date": _optional_status_value(row.end_date),
             "delisted": getattr(row, "delisted", None),
+            "last_trading_date": _optional_status_value(getattr(row, "last_trading_date", None)),
+            "history_checked_from": _optional_status_value(
+                getattr(row, "history_checked_from", None)
+            ),
+            "history_checked_to": _optional_status_value(getattr(row, "history_checked_to", None)),
+            "history_result": _optional_status_value(getattr(row, "history_result", None)),
+            "last_attempted_at": _optional_status_value(getattr(row, "last_attempted_at", None)),
+            "last_error": _optional_status_value(getattr(row, "last_error", None)),
         }
         for row in status_df.itertuples(index=False)
     }
-
-    plans = _build_symbol_plans(ingest_targets, state, status_by_key)
-    pending_symbols = _select_pending_symbols(plans, start, end)
+    today = dt.datetime.now(dt.UTC).date()
+    pending: list[tuple[str, str, bool]] = []
+    for symbol, exchange, ticker_delisted in ingest_targets:
+        delisted = _is_delisted(ticker_delisted)
+        status = status_by_key.get((symbol, exchange))
+        if force or status is None:
+            pending.append((symbol, exchange, delisted))
+            continue
+        if status["last_error"] is not None:
+            continue
+        if status["history_result"] == "no_data":
+            attempted = status["last_attempted_at"]
+            if attempted is None or attempted.date() < today:
+                pending.append((symbol, exchange, delisted))
+            continue
+        if full_history:
+            assert start is not None and end is not None
+            if _needs_history_scan(status, start, end, delisted) or (
+                not delisted
+                and (status["history_checked_to"] is None or status["history_checked_to"] < end)
+            ):
+                pending.append((symbol, exchange, delisted))
+        elif not _is_delisted(status["delisted"]) and (
+            delisted or _needs_refetch(status, start, end)
+        ):
+            pending.append((symbol, exchange, delisted))
+    if not force:
+        pending.sort(
+            key=lambda item: (
+                status_by_key.get((item[0], item[1])) is not None,
+                (status_by_key.get((item[0], item[1])) or {}).get("last_attempted_at")
+                or dt.datetime.min,
+            )
+        )
 
     summary = {"attempted": 0, "succeeded": 0, "failed": 0}
     budget = rate_limiter.remaining_calls()
-
-    for symbol in pending_symbols[:budget]:
-        plan = plans[symbol]
-        exchange = plan["exchange"]
-        summary["attempted"] += 1
-        now = dt.datetime.now(dt.UTC).isoformat()
-        outcome = _pull_symbol(
-            client,
-            symbol,
-            exchange,
-            status_by_key.get((symbol, exchange)),
-            start,
-            end,
-            plan["ticker_delisted"],
+    logger.info("Ingest selected %d symbols; %d calls remaining", len(pending), budget)
+    if len(pending) > budget:
+        logger.warning(
+            "Daily call budget: only %d of %d symbols can be attempted",
+            budget,
+            len(pending),
         )
-        if outcome.succeeded:
-            rate_limiter.record_calls(1)
-            state[symbol] = {"status": DONE, "last_attempted_at": now}
 
-            if outcome.equities_df is not None or outcome.status_row is not None:
-                with engine.begin() as conn:
-                    if outcome.equities_df is not None:
-                        equities_table.upsert(outcome.equities_df, connection=conn)
-                    if outcome.status_row is not None:
-                        ingest_status_table.upsert(
-                            pd.DataFrame([outcome.status_row]),
-                            connection=conn,
-                        )
-
-            if outcome.status_row is not None:
-                key = (symbol, exchange)
-                status_by_key[key] = outcome.status_row
-
-            summary["succeeded"] += 1
+    for symbol, exchange, delisted in pending[:budget]:
+        existing_status = status_by_key.get((symbol, exchange))
+        summary["attempted"] += 1
+        now = dt.datetime.now(dt.UTC).replace(tzinfo=None)
+        if full_history:
+            assert start is not None and end is not None
+            outcome = _pull_history_symbol(
+                client,
+                symbol,
+                exchange,
+                existing_status,
+                start,
+                end,
+                delisted,
+                force
+                or _needs_history_scan(existing_status, start, end, delisted)
+                or (
+                    existing_status is not None
+                    and existing_status["history_result"] == "no_data"
+                    and existing_status["end_date"] is None
+                ),
+            )
         else:
-            state[symbol] = {"status": ERROR, "last_attempted_at": now, "error": outcome.error}
-            summary["failed"] += 1
-
-        checkpoint.save(state)
+            outcome = _pull_symbol(
+                client,
+                symbol,
+                exchange,
+                status_by_key.get((symbol, exchange)),
+                start,
+                end,
+                delisted
+                or (
+                    existing_status is not None
+                    and _is_delisted(existing_status.get("delisted"))
+                ),
+            )
+        if outcome.attempted:
+            rate_limiter.record_calls(1)
+        status_row = outcome.status_row or existing_status or {
+            "symbol": symbol,
+            "exchange": exchange,
+            "start_date": None,
+            "end_date": None,
+            "delisted": delisted,
+        }
+        status_row["last_attempted_at"] = now
+        status_row["last_error"] = outcome.error
+        if outcome.succeeded and not full_history and outcome.equities_df is not None:
+            status_row["history_result"] = "complete"
+        with engine.begin() as conn:
+            if outcome.equities_df is not None:
+                equities_table.upsert(outcome.equities_df, connection=conn)
+            if existing_status is None:
+                prices = equities_table.table
+                first, last = conn.execute(
+                    select(func.min(prices.c.date), func.max(prices.c.date)).where(
+                        prices.c.symbol == symbol, prices.c.exchange == exchange
+                    )
+                ).one()
+                status_row["start_date"] = first
+                status_row["end_date"] = last
+            ingest_status_table.upsert(pd.DataFrame([status_row]), connection=conn)
+        status_by_key[(symbol, exchange)] = status_row
+        result = "succeeded" if outcome.succeeded else "failed"
+        summary[result] += 1
+        logger.info("%s: %s", symbol, result)
 
     return summary
-
-
-def reset_ingest_state(checkpoint_path: Path) -> None:
-    """Re-queue all known symbols as pending, for a full backfill re-run.
-
-    Args:
-        checkpoint_path: JSON file that holds per-symbol progress.
-    """
-    IngestCheckpoint(checkpoint_path).reset()
