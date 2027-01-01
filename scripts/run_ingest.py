@@ -32,7 +32,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--symbols", type=str, default=None)
     parser.add_argument("--force", action="store_true", help="Pull every tracked symbol again")
-    args = parser.parse_args()
+    parser.parse_args()
 
     config = load_config()
     client = EodhdClient(api_token=config["api_token"])

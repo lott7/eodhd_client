@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
@@ -64,8 +65,9 @@ def test_run_ingest_pulls_only_the_selected_pair(
 
 @patch("eodhd_client.ingest.UsTickersTable")
 def test_target_filter_rejects_symbol_without_exchange(mock_tickers: MagicMock) -> None:
-    with pytest.raises(ValueError, match="symbol.*exchange"):
-        _resolve_ingest_targets(MagicMock(), symbols=["AAB"])
+    invalid_symbols: Any = ["AAB"]
+    with pytest.raises(ValueError, match=r"symbol.*exchange"):
+        _resolve_ingest_targets(MagicMock(), symbols=invalid_symbols)
     mock_tickers.assert_not_called()
 
 
@@ -107,7 +109,8 @@ def test_history_scan_requests_unbounded_start_and_logs_cutoff(
     assert params["to"] == "2026-12-01"
     assert outcome.status_row is not None
     assert outcome.status_row["last_trading_date"] == dt.date.fromisoformat(last_date)
-    assert outcome.status_row["history_result"] == ("before_cutoff" if before_cutoff else "complete")
+    expected_result = "before_cutoff" if before_cutoff else "complete"
+    assert outcome.status_row["history_result"] == expected_result
     assert (outcome.equities_df is None) is before_cutoff
     assert (f"OLD (NYSE): last trading date {last_date}" in caplog.text) is before_cutoff
 

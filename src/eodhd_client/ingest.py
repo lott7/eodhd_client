@@ -106,7 +106,7 @@ def _needs_history_scan(
     )
 
 
-def _optional_status_value(value: object) -> object:
+def _optional_status_value(value: Any) -> Any:
     return None if pd.isna(value) else value
 
 
@@ -476,20 +476,21 @@ def run_ingest(
                 start,
                 end,
                 delisted
-                or (
-                    existing_status is not None
-                    and _is_delisted(existing_status.get("delisted"))
-                ),
+                or (existing_status is not None and _is_delisted(existing_status.get("delisted"))),
             )
         if outcome.attempted:
             rate_limiter.record_calls(1)
-        status_row = outcome.status_row or existing_status or {
-            "symbol": symbol,
-            "exchange": exchange,
-            "start_date": None,
-            "end_date": None,
-            "delisted": delisted,
-        }
+        status_row = (
+            outcome.status_row
+            or existing_status
+            or {
+                "symbol": symbol,
+                "exchange": exchange,
+                "start_date": None,
+                "end_date": None,
+                "delisted": delisted,
+            }
+        )
         status_row["last_attempted_at"] = now
         status_row["last_error"] = outcome.error
         if outcome.succeeded and not full_history and outcome.equities_df is not None:

@@ -116,9 +116,7 @@ def test_non_200_raises_clear_error(mock_get: Mock) -> None:
 
 @patch("time.sleep")
 @patch("eodhd_client.client.requests.Session.get")
-def test_connection_error_retries_with_backoff(
-    mock_get: Mock, mock_sleep: Mock
-) -> None:
+def test_connection_error_retries_with_backoff(mock_get: Mock, mock_sleep: Mock) -> None:
     mock_get.side_effect = [
         requests.ConnectionError("DNS unavailable"),
         requests.ConnectionError("DNS unavailable"),
@@ -132,9 +130,7 @@ def test_connection_error_retries_with_backoff(
 
 @patch("time.sleep")
 @patch("eodhd_client.client.requests.Session.get")
-def test_persistent_connection_error_stops_after_retries(
-    mock_get: Mock, mock_sleep: Mock
-) -> None:
+def test_persistent_connection_error_stops_after_retries(mock_get: Mock, mock_sleep: Mock) -> None:
     mock_get.side_effect = requests.ConnectionError("DNS unavailable")
 
     with pytest.raises(requests.ConnectionError, match="DNS unavailable"):

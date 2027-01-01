@@ -1,11 +1,22 @@
 from __future__ import annotations
 
 import datetime as dt
+from functools import partial
 from unittest.mock import MagicMock
 
 import pandas as pd
 import pytest
-from sqlalchemy import Boolean, Column, Date, DateTime, MetaData, String, Table, create_engine, select
+from sqlalchemy import (
+    Boolean,
+    Column,
+    Date,
+    DateTime,
+    MetaData,
+    String,
+    Table,
+    create_engine,
+    select,
+)
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.engine import Connection
 from util.db import UsEquitiesIngestStatusTable
@@ -79,7 +90,11 @@ def test_database_ingest_resumes_and_defers_empty_and_failed_symbols(
                 return pd.DataFrame(conn.execute(select(statuses)).mappings().all())
 
         def upsert(self, df: pd.DataFrame, connection: Connection) -> None:
-            row = df.iloc[0].to_dict()
+            row = {
+                column.name: df.iloc[0][column.name]
+                for column in statuses.columns
+                if column.name in df
+            }
             statement = insert(statuses).values(**row)
             connection.execute(
                 statement.on_conflict_do_update(
@@ -115,15 +130,16 @@ def test_database_ingest_resumes_and_defers_empty_and_failed_symbols(
     client.get_eod_prices.side_effect = get_prices
     limiter = MagicMock()
     limiter.remaining_calls.return_value = 10
-    kwargs = {
-        "engine": engine,
-        "client": client,
-        "rate_limiter": limiter,
-        "start": dt.date(1999, 12, 1),
-        "end": dt.date(2026, 12, 1),
-        "full_history": True,
-    }
-    assert run_ingest(**kwargs) == {"attempted": 3, "succeeded": 2, "failed": 1}
+    ingest = partial(
+        run_ingest,
+        engine=engine,
+        client=client,
+        rate_limiter=limiter,
+        start=dt.date(1999, 12, 1),
+        end=dt.date(2026, 12, 1),
+        full_history=True,
+    )
+    assert ingest() == {"attempted": 3, "succeeded": 2, "failed": 1}
     with engine.connect() as conn:
         saved = {row["symbol"]: row for row in conn.execute(select(statuses)).mappings()}
     assert saved["EMPTY"]["start_date"] is None
@@ -135,25 +151,29 @@ def test_database_ingest_resumes_and_defers_empty_and_failed_symbols(
     assert saved["GOOD"]["start_date"] == dt.date(2000, 1, 3)
     assert client.get_eod_prices.call_args_list[0].kwargs["from_"] is None
     client.reset_mock()
-    assert run_ingest(**kwargs) == {"attempted": 0, "succeeded": 0, "failed": 0}
+    assert ingest() == {"attempted": 0, "succeeded": 0, "failed": 0}
     client.get_eod_prices.assert_not_called()
 
     with engine.begin() as conn:
         conn.execute(
-            statuses.update().where(statuses.c.symbol == "EMPTY").values(
-                last_attempted_at=dt.datetime.now(dt.UTC).replace(tzinfo=None) - dt.timedelta(days=1)
+            statuses.update()
+            .where(statuses.c.symbol == "EMPTY")
+            .values(
+                last_attempted_at=(
+                    dt.datetime.now(dt.UTC).replace(tzinfo=None) - dt.timedelta(days=1)
+                )
             )
         )
     symbols.append("NEW")
     limiter.remaining_calls.return_value = 1
-    assert run_ingest(**kwargs) == {"attempted": 1, "succeeded": 1, "failed": 0}
+    assert ingest() == {"attempted": 1, "succeeded": 1, "failed": 0}
     assert client.get_eod_prices.call_args.args[0] == "NEW"
     client.reset_mock()
-    assert run_ingest(**kwargs) == {"attempted": 1, "succeeded": 1, "failed": 0}
+    assert ingest() == {"attempted": 1, "succeeded": 1, "failed": 0}
     assert client.get_eod_prices.call_args.args[0] == "EMPTY"
     client.reset_mock()
     limiter.remaining_calls.return_value = 10
-    assert run_ingest(**kwargs, force=True) == {"attempted": 4, "succeeded": 3, "failed": 1}
+    assert ingest(force=True) == {"attempted": 4, "succeeded": 3, "failed": 1}
     assert [entry.args[0] for entry in client.get_eod_prices.call_args_list] == symbols
 
 

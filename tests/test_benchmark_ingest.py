@@ -19,7 +19,7 @@ def test_benchmark_rolls_back_writes(monkeypatch: pytest.MonkeyPatch, fail: bool
             pass
 
         def upsert(self, frame: pd.DataFrame, connection: Connection) -> None:
-            connection.execute(table.insert(), frame.to_dict("records"))
+            connection.execute(table.insert(), [{"value": value} for value in frame["value"]])
             if fail:
                 raise RuntimeError("write failed")
 
